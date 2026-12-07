@@ -1,0 +1,18 @@
+velo
+show "--- which runtime is Velo using? ---"
+py! "import sys; print(sys.executable, end='')" -> p0
+show p0
+js! "process.stdout.write(process.execPath)" -> j0
+show j0
+php! "echo PHP_BINARY;" -> h0
+show h0
+show "--- pip fastapi ---"
+py! "import fastapi; print('fastapi ' + fastapi.__version__, end='')" -> p1
+show p1
+show "--- npm express ---"
+js! "const e = require('express'); process.stdout.write('express ' + require('express/package.json').version)" -> j1
+show j1
+show "--- composer psr/log ---"
+php! "require 'vendor/php/vendor/autoload.php'; echo class_exists('Psr\\Log\\NullLogger') ? 'psr-log-ok' : 'psr-log-missing';" -> h1
+show h1
+stop

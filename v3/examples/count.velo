@@ -1,0 +1,13 @@
+velo
+~~ when / otherwise and spin - inclusive loop
+20 -> age
+when age >= 18 >>>
+  show "adult"
+<<< otherwise >>>
+  show "child"
+<<<
+
+spin i 1 to 5 >>>
+  show i
+<<<
+stop

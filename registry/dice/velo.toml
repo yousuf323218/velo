@@ -1,0 +1,5 @@
+name = "dice"
+version = "1.0.0"
+description = "Dice and coin: roll_dice, coin_flip"
+author = "Yousuf"
+deps = []

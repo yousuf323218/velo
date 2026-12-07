@@ -1,0 +1,16 @@
+# Velo build outputs
+velo
+vil
+vpm
+*.s
+.velo_bridge.*
+bill.txt
+note.txt
+hello.txt
+num.txt
+hello2.txt
+
+# Bundled runtimes (~406MB) - fetched by `vil setup --fix`, not in the repo
+runtimes/
+vendor/
+packages/

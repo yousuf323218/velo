@@ -1,0 +1,16 @@
+velo
+~~ input: take reads from the keyboard
+~~ a number goes straight in; for text, make the name a string first
+show "How old are you?"
+take age
+when age >= 18 >>>
+  show "adult"
+<<< otherwise >>>
+  show "child"
+<<<
+
+"" -> name
+show "Your name?"
+take name
+show name
+stop

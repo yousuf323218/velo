@@ -1,0 +1,5 @@
+name = "notes"
+version = "1.0.0"
+description = "Notes: save_note, load_note - saves text to note.txt"
+author = "Yousuf"
+deps = []

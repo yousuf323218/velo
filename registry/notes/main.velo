@@ -1,0 +1,13 @@
+~~ Velo package: notes
+~~ use it with: bring notes
+~~ saves and loads a note from a file
+
+work save_note msg >>>
+  save_text! "note.txt", msg -> ok
+  give ok
+<<<
+
+work load_note >>>
+  load_text! "note.txt" -> t
+  give t
+<<<

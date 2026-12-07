@@ -1,0 +1,8 @@
+velo
+~~ Velo te Hello World
+~~ kono print, kono semicolon, kono brace nai
+
+"Yousuf" -> nam
+bolo "Hello, " + nam
+bolo "Ami Velo, ami onno karo moto na"
+stop

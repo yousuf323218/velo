@@ -1,0 +1,18 @@
+velo
+bring dice
+bring math
+roll_dice! -> d1
+roll_dice! -> d2
+roll_dice! -> d3
+show d1
+show d2
+show d3
+d1 + d2 -> s
+s + d3 -> total
+show total
+when total >= 12 >>>
+  show "Big win"
+<<< otherwise >>>
+  show "Try again"
+<<<
+stop

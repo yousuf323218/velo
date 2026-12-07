@@ -1,0 +1,16 @@
+velo
+bring shop
+bring math
+show "Price?"
+take price
+show "Qty?"
+take qty
+bill_total! price, qty -> total
+show total
+discount! total, 10 -> after_disc
+show after_disc
+tax_total! after_disc, 15 -> final
+show final
+save_num! "bill.txt", final -> ok
+show ok
+stop

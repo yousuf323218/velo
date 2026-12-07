@@ -1,0 +1,19 @@
+~~ Velo standard library: shop
+~~ use it with: bring shop
+~~ billing, discount, tax - real shop work
+
+work bill_total price qty >>>
+  give price * qty
+<<<
+
+work discount price pct >>>
+  give price - price * pct / 100
+<<<
+
+work tax_total total pct >>>
+  give total + total * pct / 100
+<<<
+
+work change_due paid total >>>
+  give paid - total
+<<<

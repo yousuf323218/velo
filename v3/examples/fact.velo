@@ -1,0 +1,15 @@
+velo
+~~ recursion: a function calling itself
+work fact n >>>
+  when n <= 1 >>>
+    give 1
+  <<< otherwise >>>
+    give n * fact! n - 1
+  <<<
+<<<
+
+fact! 5 -> f5
+show f5
+fact! 0 -> f0
+show f0
+stop

@@ -1,0 +1,14 @@
+~~ Velo standard library: dice
+~~ use it with: bring dice
+~~ NOTE: a call eats the whole expression after it, so do the +1
+~~ in a variable first - that is the Velo rule for calls in maths.
+
+work roll_dice >>>
+  roll! 6 -> r
+  r + 1 -> r
+  give r
+<<<
+
+work coin_flip >>>
+  give roll! 2
+<<<

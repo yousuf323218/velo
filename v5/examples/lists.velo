@@ -1,0 +1,17 @@
+velo
+~~ lists: [ ... ] -> name, items start at 0, len! counts them
+[10, 20, 30, 40] -> nums
+show nums[0]
+show nums[3]
+99 -> nums[1]
+show nums[1]
+show len! nums
+
+0 -> total
+0 -> i
+spin i < len! nums >>>
+  nums[i] + total -> total
+  i + 1 -> i
+<<<
+show total
+stop

@@ -1,0 +1,6 @@
+velo
+~~ Velo v2 - English only, native, no Python, no other language
+show "Hello, Velo"
+"Yousuf" -> name
+show name
+stop

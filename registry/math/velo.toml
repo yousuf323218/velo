@@ -1,0 +1,5 @@
+name = "math"
+version = "1.0.0"
+description = "Math helpers: pow, abs, max, min, fact, gcd, is_even, square, cube"
+author = "Yousuf"
+deps = []

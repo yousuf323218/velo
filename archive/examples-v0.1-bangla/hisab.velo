@@ -1,0 +1,24 @@
+velo
+~~ variable, jodi, ghuro - sob Velo style e
+
+rakho boyos: goti -> 20
+rakho nam: kotha -> "Yousuf"
+
+jodi boyos >= 18 >>>
+  bolo nam + " adult"
+<<< nahole >>>
+  bolo nam + " child"
+<<<
+
+~~ 1 theke 5 mane 1,2,3,4,5 - sobgulo cholbe
+ghuro i 1 theke 5 >>>
+  bolo i
+<<<
+
+rakho jogfol: goti -> 0
+ghuro j 1 theke 10 >>>
+  j + jogfol -> jogfol
+<<<
+bolo "1 theke 10 porjonto jogfol:"
+bolo jogfol
+stop

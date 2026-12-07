@@ -1,0 +1,23 @@
+velo
+~~ kaj mane function, dao mane return
+~~ call korte ! lage, () lage na
+
+kaj jog a b >>>
+  dao a + b
+<<<
+
+kaj gun a b >>>
+  dao a * b
+<<<
+
+rakho fol -> jog! 5, 3
+bolo "5 + 3 ="
+bolo fol
+
+bolo "5 * 3 ="
+bolo gun! 5, 3
+
+jodi fol > 5 ebong fol < 10 >>>
+  bolo "fol 5 ar 10 er majhe, ha mane sotti"
+<<<
+stop

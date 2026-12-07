@@ -1,0 +1,68 @@
+~~ Velo standard library: math
+~~ use it with: bring math
+~~ all functions take numbers and give back a number
+
+work pow a b >>>
+  1 -> r
+  spin i 1 to b >>>
+    r * a -> r
+  <<<
+  give r
+<<<
+
+work abs a >>>
+  when a < 0 >>>
+    give 0 - a
+  <<< otherwise >>>
+    give a
+  <<<
+<<<
+
+work max a b >>>
+  when a > b >>>
+    give a
+  <<< otherwise >>>
+    give b
+  <<<
+<<<
+
+work min a b >>>
+  when a < b >>>
+    give a
+  <<< otherwise >>>
+    give b
+  <<<
+<<<
+
+work fact a >>>
+  1 -> r
+  spin i 1 to a >>>
+    r * i -> r
+  <<<
+  give r
+<<<
+
+work gcd a b >>>
+  spin b != 0 >>>
+    a % b -> t
+    b -> a
+    t -> b
+  <<<
+  give a
+<<<
+
+work is_even a >>>
+  when a % 2 == 0 >>>
+    give 1
+  <<< otherwise >>>
+    give 0
+  <<<
+<<<
+
+work square a >>>
+  give a * a
+<<<
+
+work cube a >>>
+  give a * a * a
+<<<

@@ -1,0 +1,34 @@
+~~ Velo standard library: grades
+~~ use it with: bring grades
+
+work grade_point marks >>>
+  when marks >= 80 >>>
+    give 5
+  <<< otherwise >>>
+    when marks >= 70 >>>
+      give 4
+    <<< otherwise >>>
+      when marks >= 60 >>>
+        give 3
+      <<< otherwise >>>
+        when marks >= 50 >>>
+          give 2
+        <<< otherwise >>>
+          when marks >= 40 >>>
+            give 1
+          <<< otherwise >>>
+            give 0
+          <<<
+        <<<
+      <<<
+    <<<
+  <<<
+<<<
+
+work pass_fail marks >>>
+  when marks >= 40 >>>
+    give 1
+  <<< otherwise >>>
+    give 0
+  <<<
+<<<

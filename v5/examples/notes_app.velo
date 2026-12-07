@@ -1,0 +1,11 @@
+velo
+bring notes
+"" -> my_note
+show "Write a note:"
+take my_note
+save_note! my_note -> ok
+show ok
+load_note! -> back
+show back
+show text_len! back
+stop

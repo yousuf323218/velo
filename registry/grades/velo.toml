@@ -1,0 +1,5 @@
+name = "grades"
+version = "1.0.0"
+description = "Student grades: grade_point, pass_fail"
+author = "Yousuf"
+deps = []
