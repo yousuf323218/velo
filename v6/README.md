@@ -129,6 +129,42 @@ One fix during v6: the compiler first linked the old v5 `bridge.c`
 paths. The search now checks v6 first. Lesson: when a version adds new
 bridge functions, the compiler must link that version's bridge.
 
+## ARM64 (AArch64) — added 2026-12-08
+
+The compiler has a second native backend. It detects the host (`uname -m`,
+or `VELO_TARGET`, or `--target x86_64|arm64`) and emits AArch64 assembly
+on ARM64 machines — phones, Raspberry Pi, Apple Silicon — and x86-64
+assembly elsewhere. The parser and lexer are shared; codegen goes through
+backend helpers (`em_imm`, `em_call`, `em_label`, ...). ARM locals live
+above the frame pointer (positive offsets); x86 locals below it (negative
+offsets). The compiler finds `gcc`, `cc` or `clang` (`VELO_CC` overrides),
+so Termux (clang only) works.
+
+`bridge.c` and `vil.c` skip the bundled x86-64 runtimes on ARM
+(`host_is_arm`), and `vil setup --fix` downloads the ARM64 builds instead:
+Node `linux-arm64`, Python `aarch64-unknown-linux-gnu`, PHP
+`linux-aarch64` — each sha256-checked. On Termux, glibc binaries cannot
+run, so `vil` refuses to download them and tells you to `pkg install
+nodejs python php` instead; Composer (a `.phar`, pure PHP) is still
+downloaded once PHP is present.
+
+Verified on ARM64 under QEMU (cross-compiled compiler + qemu-aarch64,
+binfmt registered, ARM64 Node 24.22.1 / Python 3.12.7 / PHP 8.4.28 all
+run): **22/22 regression checks pass** — hello, funcs, fact (120/1),
+lists, stdlib, builtins, strings, fetch, fetch_web, bridge js/py/php,
+shop_bill (310), notes_app, dice_game, tools, native_web (200 + 404 +
+path-traversal 404), division-by-zero, list index 99/100, `roll! 0`.
+The same 22 pass on x86-64 (plus the shop_bill/dice checks, which need
+piped input / the right expected text).
+
+Three real bugs found and fixed while porting: the codegen conversion had
+left `em_label`, `em_jmp` and `em_varargs0` calling themselves (infinite
+recursion — any program with `when`/`spin` hung the compiler), the x86
+label was `.L%d:` while jumps say `L%d` (undefined symbol at link time),
+and `halt`/`skip` still emitted raw x86 `jmp`. The bridge also never found
+a `vil`-installed PHP (`php/php` path only — `bin/php` was missing), so
+`php!` failed on fresh machines; it now checks `<runtimes>/bin/<name>` too.
+
 ## Security — audited 2026-12-07
 
 Fixed and tested with real attacks (see the main README for the full table):

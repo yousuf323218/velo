@@ -2,15 +2,16 @@
 
 ![Version](https://img.shields.io/badge/version-v6-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)
+![Platform](https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20ARM64-lightgrey)
 ![Language](https://img.shields.io/badge/language-English%20only-orange)
 
 **Fast like C. Easy like Python. Friendly to AI. One language for everything.**
 
 Velo is a real, native programming language. It reads `.velo` source and emits
-real x86-64 assembly, then assembles and links it into a native Linux
-executable (ELF). A Velo program runs directly on the CPU — no Python runtime,
-no interpreter, no other language running underneath it.
+real native assembly — x86-64 on Intel/AMD, AArch64 on ARM64 — then assembles
+and links it into a native Linux executable (ELF). A Velo program runs
+directly on the CPU — no Python runtime, no interpreter, no other language
+running underneath it.
 
 ```velo
 velo
@@ -51,9 +52,10 @@ far fewer mistakes than it writes Python or C.
 
 ## Install — only Velo, nothing else
 
-One command, on Ubuntu, Debian, Arch, Fedora, Alpine, Termux, Intel macOS —
-any x86-64 Linux. It installs build tools, clones this repo, builds `velo`
-and `vil`, fetches the runtimes, and puts `velo` on your PATH:
+One command, on Ubuntu, Debian, Arch, Fedora, Alpine, Termux and macOS —
+x86-64 **and ARM64 (AArch64)**. That includes phones: run it in Termux and
+`velo` works there too. It installs build tools, clones this repo, builds
+`velo` and `vil`, fetches the runtimes, and puts `velo` on your PATH:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yousuf323218/velo/main/install.sh | bash
@@ -66,9 +68,19 @@ velo hello.velo
 ./hello
 ```
 
-**ARM is not supported yet** (most phones, Apple Silicon Macs, Raspberry Pi):
-the Velo compiler generates x86-64 assembly. The installer tells you so and
-stops, instead of pretending it worked. ARM support is planned.
+**ARM64 is supported.** The compiler has two native backends: it emits
+x86-64 assembly on Intel/AMD machines and AArch64 assembly on ARM64
+machines (phones, Raspberry Pi, Apple Silicon). All 22 regression tests —
+hello, functions, recursion, lists, stdlib, bridge, native web server and
+the security checks — pass on ARM64. 32-bit ARM, RISC-V and native Windows
+are not supported yet; macOS is untested.
+
+**Termux note.** Termux runs on Bionic libc, so the downloaded glibc
+Node/Python/PHP binaries cannot run there. The installer therefore installs
+the runtimes from Termux packages instead (`pkg install nodejs python
+php`), and `vil setup --fix` uses those. Composer is downloaded as a
+`.phar` once PHP is present. No glibc binaries are ever downloaded on
+Termux.
 
 Manual install, if you prefer:
 
@@ -161,7 +173,7 @@ as text.
 
 ## What Velo can do now (v6)
 
-- **Native compiler** — `.velo` to x86-64 assembly to ELF, no interpreter
+- **Native compiler** — `.velo` to x86-64 or AArch64 assembly to ELF, no interpreter
 - **Functions, input, lists** — `work` / `give`, `take`, lists up to 64 items
 - **Modules** — `bring math`, a standard library written in Velo
   (math, shop, grades, dice, web)
@@ -235,7 +247,7 @@ So every language's first compiler is written in something lower:
 - Go's first compiler was written in C
 
 Velo follows the same path: the compiler is written in C, but it does NOT
-translate Velo to C or to Python. It generates x86-64 assembly directly.
+translate Velo to C or to Python. It generates native assembly directly (x86-64 or AArch64, whichever machine it runs on).
 The next step is to rewrite the compiler in Velo itself, then C is gone too —
 that is called self-hosting.
 

@@ -44,6 +44,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
+#include <unistd.h>
 
 // ---------- code buffers ----------
 // main program goes in `code`, function bodies go in `fcode`.
@@ -71,6 +72,11 @@ static void emit(const char *fmt, ...) {
     if (in_func) buf_append(&fcode, &fcode_len, &fcode_cap, tmp, (size_t)n);
     else buf_append(&code, &code_len, &code_cap, tmp, (size_t)n);
 }
+
+// Codegen target: 0 = x86-64 (default), 1 = AArch64 (ARM 64-bit).
+// Set in main() from --target or the host machine (uname -m).
+// Declared here because add_var needs it for the frame-offset sign.
+static int target_arm = 0;
 
 // ---------- lexer ----------
 typedef enum {
@@ -180,7 +186,9 @@ static int add_var(const char *name, int is_str) {
     if (aux_counter >= 4096) { fprintf(stderr, "too many variables\n"); exit(1); }
     idx = nvars++;
     snprintf(vars[idx].name, sizeof(vars[idx].name), "%s", name);
-    vars[idx].offset = -8 * (idx + 1);
+    // Frame offset sign: x86 locals live BELOW %rbp (negative),
+    // ARM locals live ABOVE x29 (positive, see the backend helpers).
+    vars[idx].offset = target_arm ? 8 * (idx + 1) : -8 * (idx + 1);
     vars[idx].is_str = is_str;
     vars[idx].is_list = 0;
     vars[idx].aux_id = aux_counter++;
@@ -209,7 +217,15 @@ static int new_label(void) { return label_counter++; }
 static int loop_start[64], loop_end[64], loop_depth = 0;
 // block nesting depth: work is only allowed at the top level
 static int block_depth = 0;
-static const char *argregs[6] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+
+// Forward declarations for the backend helpers (defined just below).
+// Register roles, same meaning on both targets (see the backend section).
+enum { R_RES = 0, R_LEFT = 1, R_DIV = 2, R_TMP = 3, R_A0 = 4, R_A1 = 5, R_A2 = 6, R_A3 = 7, R_A4 = 8, R_A5 = 9 };
+static void em_jmp(int l);
+static void em_label(int l);
+static void em_addr(const char *sym, int role);
+static void em_call(const char *fn);
+static void em_arg_imm(int arg, long n);
 
 // SECURITY: runtime guard. Emitted after the normal code of a checked
 // operation: jumps over the error block on success, prints msg and
@@ -218,13 +234,214 @@ static const char *argregs[6] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 // codegen (the .data section is written after parsing).
 static void emit_err_block(int err_l, int ok_l, const char *msg) {
     int eid = add_str(msg);
-    emit("    jmp L%d\n", ok_l);
-    emit("L%d:\n", err_l);
-    emit("    leaq .LC%d(%%rip), %%rdi\n", eid);
-    emit("    call puts\n");
-    emit("    movq $1, %%rdi\n");
-    emit("    call exit\n");
-    emit("L%d:\n", ok_l);
+    char sym[32]; snprintf(sym, sizeof(sym), ".LC%d", eid);
+    em_jmp(ok_l);
+    em_label(err_l);
+    em_addr(sym, R_A0);
+    em_call("puts");
+    em_arg_imm(0, 1);
+    em_call("exit");
+    em_label(ok_l);
+}
+
+// ---------- AArch64 backend (ARM 64-bit) ----------
+// Velo emits x86-64 assembly by default. On ARM64 machines (aarch64 /
+// arm64 — phones, Apple Silicon, Raspberry Pi) it emits AArch64 assembly
+// instead. The lexer and parser are shared; only the codegen differs.
+// Register roles, same meaning on both targets:
+//   RES  = expression result   (x86 %rax / ARM x0)
+//   LEFT = saved left operand  (x86 %rcx / ARM x1)
+//   DIV  = divisor             (x86 %rbx / ARM x2)
+//   TMP  = scratch             (x86 %rdx / ARM x3)
+//   A0..A5 = call arguments    (x86 %rdi %rsi %rdx %rcx %r8 %r9 / ARM x0..x5)
+// On ARM, RES==A0, LEFT==A1, DIV==A2, TMP==A3 by design, so moves between
+// them are no-ops there. Frame: x86 locals live BELOW %rbp (negative
+// offsets); ARM locals live ABOVE x29 (positive offsets 8..2048, which
+// fit AArch64's unsigned scaled load offset).
+static const char *rname(int r) {
+    if (!target_arm) {
+        static const char *x[] = {"%rax", "%rcx", "%rbx", "%rdx", "%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+        return x[r];
+    }
+    static const char *a[] = {"x0", "x1", "x2", "x3", "x0", "x1", "x2", "x3", "x4", "x5"};
+    return a[r];
+}
+static void em_imm(long n) {
+    if (!target_arm) emit("    movq $%ld, %%rax\n", n);
+    else if (n >= -65535 && n <= 65535) emit("    mov x0, #%ld\n", n);
+    else emit("    ldr x0, =%ld\n", n);
+}
+static void em_arg_imm(int arg, long n) { // A{arg} = n
+    if (!target_arm) emit("    movq $%ld, %s\n", n, rname(R_A0 + arg));
+    else if (n >= 0 && n <= 65535) emit("    mov x%d, #%ld\n", arg, n);
+    else emit("    ldr x%d, =%ld\n", arg, n);
+}
+static void em_addr(const char *sym, int role) {
+    if (!target_arm) emit("    leaq %s(%%rip), %s\n", sym, rname(role));
+    else emit("    adr %s, %s\n", rname(role), sym);
+}
+static void em_load_var(int off, int role) {
+    if (!target_arm) emit("    movq %d(%%rbp), %s\n", off, rname(role));
+    else emit("    ldr %s, [x29, #%d]\n", rname(role), off);
+}
+static void em_store_var(int off, int role) {
+    if (!target_arm) emit("    movq %s, %d(%%rbp)\n", rname(role), off);
+    else emit("    str %s, [x29, #%d]\n", rname(role), off);
+}
+static void em_lea_var(int off, int role) {
+    if (!target_arm) emit("    leaq %d(%%rbp), %s\n", off, rname(role));
+    else emit("    add %s, x29, #%d\n", rname(role), off);
+}
+static void em_push(int role) {
+    if (!target_arm) emit("    pushq %s\n", rname(role));
+    else emit("    str %s, [sp, #-16]!\n", rname(role));
+}
+static void em_pop(int role) {
+    if (!target_arm) emit("    popq %s\n", rname(role));
+    else emit("    ldr %s, [sp], #16\n", rname(role));
+}
+static void em_pop_arg(int i) {
+    if (!target_arm) {
+        static const char *x[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+        emit("    popq %s\n", x[i]);
+    } else emit("    ldr x%d, [sp], #16\n", i);
+}
+static void em_store_arg(int i, int off) {
+    if (!target_arm) {
+        static const char *x[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+        emit("    movq %s, %d(%%rbp)\n", x[i], off);
+    } else emit("    str x%d, [x29, #%d]\n", i, off);
+}
+static void em_mov(int dst, int src) {
+    if (strcmp(rname(dst), rname(src)) == 0) return; // same register (ARM: RES==A0)
+    if (!target_arm) emit("    movq %s, %s\n", rname(src), rname(dst));
+    else emit("    mov %s, %s\n", rname(dst), rname(src));
+}
+static void em_call(const char *fn) {
+    if (!target_arm) emit("    call %s\n", fn);
+    else emit("    bl %s\n", fn);
+}
+static void em_call_fn(const char *name) {
+    if (!target_arm) emit("    call fn_%s\n", name);
+    else emit("    bl fn_%s\n", name);
+}
+static void em_varargs0(void) { if (!target_arm) emit("    xorl %%eax, %%eax\n"); }
+static void em_jmp(int l) { if (!target_arm) emit("    jmp L%d\n", l); else emit("    b L%d\n", l); }
+static void em_label(int l) { emit("L%d:\n", l); } // jumps say L%d on both targets
+static void em_prologue(void) {
+    if (!target_arm) {
+        emit("    pushq %%rbp\n");
+        emit("    movq %%rsp, %%rbp\n");
+        emit("    subq $2048, %%rsp\n");
+    } else {
+        emit("    stp x29, x30, [sp, #-16]!\n");
+        emit("    sub sp, sp, #2048\n");
+        emit("    mov x29, sp\n");
+    }
+}
+static void em_leave_ret(void) {
+    if (!target_arm) { emit("    leave\n"); emit("    ret\n"); }
+    else {
+        emit("    add sp, sp, #2048\n");
+        emit("    ldp x29, x30, [sp], #16\n");
+        emit("    ret\n");
+    }
+}
+static void em_cbz(int role, int l) {
+    if (!target_arm) { emit("    testq %s, %s\n", rname(role), rname(role)); emit("    je L%d\n", l); }
+    else emit("    cbz %s, L%d\n", rname(role), l);
+}
+static void em_cmp_imm_jcc(int role, long n, const char *xj, const char *aj, int l) {
+    if (!target_arm) { emit("    cmpq $%ld, %s\n", n, rname(role)); emit("    %s L%d\n", xj, l); }
+    else { emit("    cmp %s, #%ld\n", rname(role), n); emit("    %s L%d\n", aj, l); }
+}
+static void em_cmp_jump(const char *xj, int l) { // cmp LEFT, RES then jump if false
+    const char *aj = xj;
+    if (strcmp(xj, "jne") == 0) aj = "bne";
+    else if (strcmp(xj, "je") == 0) aj = "beq";
+    else if (strcmp(xj, "jle") == 0) aj = "ble";
+    else if (strcmp(xj, "jge") == 0) aj = "bge";
+    else if (strcmp(xj, "jl") == 0) aj = "blt";
+    else if (strcmp(xj, "jg") == 0) aj = "bgt";
+    if (!target_arm) { emit("    cmpq %%rax, %%rcx\n"); emit("    %s L%d\n", xj, l); }
+    else { emit("    cmp x1, x0\n"); emit("    %s L%d\n", aj, l); }
+}
+static void em_add(void) { // RES = LEFT + RES
+    if (!target_arm) { emit("    addq %%rax, %%rcx\n"); em_mov(R_RES, R_LEFT); }
+    else emit("    add x0, x1, x0\n");
+}
+static void em_sub(void) { // RES = LEFT - RES
+    if (!target_arm) { emit("    subq %%rax, %%rcx\n"); em_mov(R_RES, R_LEFT); }
+    else emit("    sub x0, x1, x0\n");
+}
+static void em_mul(void) { // RES = RES * LEFT
+    if (!target_arm) emit("    imulq %%rcx, %%rax\n");
+    else emit("    mul x0, x0, x1\n");
+}
+static void em_div(void) { // RES = RES / DIV (signed)
+    if (!target_arm) { emit("    cqo\n"); emit("    idivq %%rbx\n"); }
+    else emit("    sdiv x0, x0, x2\n");
+}
+static void em_mod(void) { // RES = RES % DIV (signed)
+    if (!target_arm) { emit("    cqo\n"); emit("    idivq %%rbx\n"); em_mov(R_RES, R_TMP); }
+    else { emit("    sdiv x3, x0, x2\n"); emit("    msub x0, x3, x2, x0\n"); }
+}
+static void em_randmod(void) { // RES = rand() % DIV (unsigned)
+    if (!target_arm) { em_call("rand"); emit("    xorl %%edx, %%edx\n"); emit("    divq %%rbx\n"); em_mov(R_RES, R_TMP); }
+    else { emit("    bl rand\n"); emit("    sdiv x3, x0, x2\n"); emit("    msub x0, x3, x2, x0\n"); }
+}
+static void em_list_read(int aux) { // index in LEFT, result in RES
+    if (!target_arm) {
+        emit("    leaq __vl%d(%%rip), %%rax\n", aux);
+        emit("    movq (%%rax,%%rcx,8), %%rax\n");
+    } else {
+        emit("    adr x0, __vl%d\n", aux);
+        emit("    ldr x0, [x0, x1, lsl #3]\n");
+    }
+}
+static void em_list_write(int aux) { // value in RES, index in LEFT
+    if (!target_arm) {
+        emit("    leaq __vl%d(%%rip), %%rdx\n", aux);
+        emit("    movq %%rax, (%%rdx,%%rcx,8)\n");
+    } else {
+        emit("    adr x2, __vl%d\n", aux);
+        emit("    str x0, [x2, x1, lsl #3]\n");
+    }
+}
+static void em_list_store_item(int aux, int i) { // value on stack -> __vl[aux][i]
+    if (!target_arm) { em_pop(R_RES); emit("    movq %%rax, __vl%d+%d(%%rip)\n", aux, i * 8); }
+    else { emit("    ldr x0, [sp], #16\n"); emit("    adr x1, __vl%d\n", aux); emit("    str x0, [x1, #%d]\n", i * 8); }
+}
+static void em_set_len(int aux, int count) {
+    if (!target_arm) emit("    movq $%d, __vllen%d(%%rip)\n", count, aux);
+    else { emit("    mov x0, #%d\n", count); emit("    adr x1, __vllen%d\n", aux); emit("    str x0, [x1]\n"); }
+}
+static void em_load_len(int aux) { // RES = __vllen[aux]
+    if (!target_arm) emit("    movq __vllen%d(%%rip), %%rax\n", aux);
+    else { emit("    adr x0, __vllen%d\n", aux); emit("    ldr x0, [x0]\n"); }
+}
+static void em_loop_check(int var_off, int end_off, int end_l) {
+    if (!target_arm) {
+        emit("    movq %d(%%rbp), %%rax\n", var_off);
+        emit("    cmpq %d(%%rbp), %%rax\n", end_off);
+        emit("    jg L%d\n", end_l);
+    } else {
+        emit("    ldr x0, [x29, #%d]\n", var_off);
+        emit("    ldr x1, [x29, #%d]\n", end_off);
+        emit("    cmp x0, x1\n");
+        emit("    bgt L%d\n", end_l);
+    }
+}
+static void em_loop_inc(int var_off) {
+    if (!target_arm) {
+        emit("    movq %d(%%rbp), %%rax\n", var_off);
+        emit("    incq %%rax\n");
+        emit("    movq %%rax, %d(%%rbp)\n", var_off);
+    } else {
+        emit("    ldr x0, [x29, #%d]\n", var_off);
+        emit("    add x0, x0, #1\n");
+        emit("    str x0, [x29, #%d]\n", var_off);
+    }
 }
 
 // ---------- expression codegen: result in %rax, returns 1 if string, 0 if int ----------
@@ -232,16 +449,16 @@ static int parse_expr(void);
 static int parse_term(void);
 static int parse_factor(void) {
     Token *t = peek();
-    if (t->kind == T_INT) { next_tok(); emit("    movq $%ld, %%rax\n", t->ival); return 0; }
+    if (t->kind == T_INT) { next_tok(); em_imm(t->ival); return 0; }
     if (t->kind == T_STR) {
         next_tok();
         int id = add_str(t->text);
-        emit("    leaq .LC%d(%%rip), %%rax\n", id);
+        char _sym[32]; snprintf(_sym, sizeof(_sym), ".LC%d", id); em_addr(_sym, R_RES);
         return 1;
     }
     if (t->kind == T_IDENT) {
-        if (strcmp(t->text, "yes") == 0) { next_tok(); emit("    movq $1, %%rax\n"); return 0; }
-        if (strcmp(t->text, "no") == 0) { next_tok(); emit("    movq $0, %%rax\n"); return 0; }
+        if (strcmp(t->text, "yes") == 0) { next_tok(); em_imm(1); return 0; }
+        if (strcmp(t->text, "no") == 0) { next_tok(); em_imm(0); return 0; }
         // v4 builtins: now! roll! text_len! save_text! append_text!
         //   load_text! save_num! load_num!
         // v5 bridge builtins: js! py! php! cmd!
@@ -269,52 +486,48 @@ static int parse_factor(void) {
             next_tok(); next_tok(); // name !
             int nargs = 0;
             if (peek()->line == call_line && peek()->kind != T_CLOSE && peek()->kind != T_EOF && peek()->kind != T_ARROW) {
-                parse_expr(); emit("    pushq %%rax\n"); nargs++;
+                parse_expr(); em_push(R_RES); nargs++;
                 while (peek()->kind == T_COMMA) {
                     next_tok();
-                    parse_expr(); emit("    pushq %%rax\n"); nargs++;
+                    parse_expr(); em_push(R_RES); nargs++;
                 }
             }
             if (strcmp(bname, "now") == 0) {
                 if (nargs != 0) die_line(call_line, "'now!' takes no value");
-                emit("    xorl %%edi, %%edi\n");
-                emit("    call time\n");
+                em_arg_imm(0, 0);
+                em_call("time");
                 return 0;
             }
             if (strcmp(bname, "js") == 0 || strcmp(bname, "py") == 0 ||
                 strcmp(bname, "php") == 0 || strcmp(bname, "cmd") == 0) {
                 if (nargs != 1) die_line(call_line, "'%s!' takes 1 value: code to run", bname);
                 used_bridge = 1;
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %%rdi\n");
-                if (strcmp(bname, "js") == 0) emit("    call velo_js\n");
-                else if (strcmp(bname, "py") == 0) emit("    call velo_py\n");
-                else if (strcmp(bname, "php") == 0) emit("    call velo_php\n");
-                else emit("    call velo_cmd\n");
+                em_pop(R_RES);
+                em_mov(R_A0, R_RES);
+                if (strcmp(bname, "js") == 0) em_call("velo_js");
+                else if (strcmp(bname, "py") == 0) em_call("velo_py");
+                else if (strcmp(bname, "php") == 0) em_call("velo_php");
+                else em_call("velo_cmd");
                 return 1; // text
             }
             if (strcmp(bname, "roll") == 0) {
                 if (nargs != 1) die_line(call_line, "'roll!' takes 1 value, example: roll! 6");
                 int ni = add_var("__bt_num", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[ni].offset);
-                emit("    movq %d(%%rbp), %%rbx\n", vars[ni].offset);
+                em_pop(R_RES);
+                em_store_var(vars[ni].offset, R_RES);
+                em_load_var(vars[ni].offset, R_DIV);
                 // SECURITY: roll! 0 is rand() % 0 -> SIGFPE crash.
                 int err_l = new_label(), ok_l = new_label();
-                emit("    cmpq $1, %%rbx\n");
-                emit("    jl L%d\n", err_l);
-                emit("    call rand\n");
-                emit("    xorl %%edx, %%edx\n");
-                emit("    divq %%rbx\n");
-                emit("    movq %%rdx, %%rax\n");
+                em_cmp_imm_jcc(R_DIV, 1, "jl", "blt", err_l);
+                em_randmod();
                 emit_err_block(err_l, ok_l, "Velo error: roll! needs a number above 0");
                 return 0;
             }
             if (strcmp(bname, "text_len") == 0) {
                 if (nargs != 1) die_line(call_line, "'text_len!' takes 1 value");
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %%rdi\n");
-                emit("    call strlen\n");
+                em_pop(R_RES);
+                em_mov(R_A0, R_RES);
+                em_call("strlen");
                 return 0;
             }
             if (strcmp(bname, "save_text") == 0 || strcmp(bname, "append_text") == 0) {
@@ -322,59 +535,57 @@ static int parse_factor(void) {
                 int ti = add_var("__bt_text", 0);
                 int ni = add_var("__bt_name", 0);
                 int fi = add_var("__bt_file", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[ti].offset);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[ni].offset);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[ni].offset);
-                if (strcmp(bname, "save_text") == 0) emit("    leaq .mode_w(%%rip), %%rsi\n");
-                else emit("    leaq .mode_a(%%rip), %%rsi\n");
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fopen\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fi].offset);
+                em_pop(R_RES);
+                em_store_var(vars[ti].offset, R_RES);
+                em_pop(R_RES);
+                em_store_var(vars[ni].offset, R_RES);
+                em_load_var(vars[ni].offset, R_A0);
+                if (strcmp(bname, "save_text") == 0) em_addr(".mode_w", R_A1);
+                else em_addr(".mode_a", R_A1);
+                em_varargs0();
+                em_call("fopen");
+                em_store_var(vars[fi].offset, R_RES);
                 int fail_l = new_label(), end_l = new_label();
-                emit("    movq %d(%%rbp), %%rax\n", vars[fi].offset);
-                emit("    testq %%rax, %%rax\n");
-                emit("    je L%d\n", fail_l);
+                em_load_var(vars[fi].offset, R_RES);
+                em_cbz(R_RES, fail_l);
                 // fputs(text, file): rdi=text, rsi=file - NOT the other way
-                emit("    movq %d(%%rbp), %%rdi\n", vars[ti].offset);
-                emit("    movq %d(%%rbp), %%rsi\n", vars[fi].offset);
-                emit("    call fputs\n");
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    call fclose\n");
-                emit("    movq $1, %%rax\n");
-                emit("    jmp L%d\n", end_l);
-                emit("L%d:\n", fail_l);
-                emit("    movq $0, %%rax\n");
-                emit("L%d:\n", end_l);
+                em_load_var(vars[ti].offset, R_A0);
+                em_load_var(vars[fi].offset, R_A1);
+                em_call("fputs");
+                em_load_var(vars[fi].offset, R_A0);
+                em_call("fclose");
+                em_imm(1);
+                em_jmp(end_l);
+                em_label(fail_l);
+                em_imm(0);
+                em_label(end_l);
                 return 0;
             }
             if (strcmp(bname, "load_text") == 0) {
                 if (nargs != 1) die_line(call_line, "'load_text!' takes 1 value: file name");
                 int ni = add_var("__bt_name", 0);
                 int fi = add_var("__bt_file", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[ni].offset);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[ni].offset);
-                emit("    leaq .mode_r(%%rip), %%rsi\n");
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fopen\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fi].offset);
+                em_pop(R_RES);
+                em_store_var(vars[ni].offset, R_RES);
+                em_load_var(vars[ni].offset, R_A0);
+                em_addr(".mode_r", R_A1);
+                em_varargs0();
+                em_call("fopen");
+                em_store_var(vars[fi].offset, R_RES);
                 int fail_l = new_label(), end_l = new_label();
-                emit("    movq %d(%%rbp), %%rax\n", vars[fi].offset);
-                emit("    testq %%rax, %%rax\n");
-                emit("    je L%d\n", fail_l);
-                emit("    leaq __loadbuf(%%rip), %%rdi\n");
-                emit("    movq $256, %%rsi\n");
-                emit("    movq %d(%%rbp), %%rdx\n", vars[fi].offset);
-                emit("    call fgets\n");
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    call fclose\n");
-                emit("    leaq __loadbuf(%%rip), %%rax\n");
-                emit("    jmp L%d\n", end_l);
-                emit("L%d:\n", fail_l);
-                emit("    leaq .empty_str(%%rip), %%rax\n");
-                emit("L%d:\n", end_l);
+                em_load_var(vars[fi].offset, R_RES);
+                em_cbz(R_RES, fail_l);
+                em_addr("__loadbuf", R_A0);
+                em_arg_imm(1, 256);
+                em_load_var(vars[fi].offset, R_A2);
+                em_call("fgets");
+                em_load_var(vars[fi].offset, R_A0);
+                em_call("fclose");
+                em_addr("__loadbuf", R_RES);
+                em_jmp(end_l);
+                em_label(fail_l);
+                em_addr(".empty_str", R_RES);
+                em_label(end_l);
                 return 1;
             }
             if (strcmp(bname, "save_num") == 0) {
@@ -382,31 +593,30 @@ static int parse_factor(void) {
                 int ni = add_var("__bt_num", 0);
                 int fn = add_var("__bt_name", 0);
                 int fi = add_var("__bt_file", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[ni].offset);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fn].offset);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fn].offset);
-                emit("    leaq .mode_w(%%rip), %%rsi\n");
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fopen\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fi].offset);
+                em_pop(R_RES);
+                em_store_var(vars[ni].offset, R_RES);
+                em_pop(R_RES);
+                em_store_var(vars[fn].offset, R_RES);
+                em_load_var(vars[fn].offset, R_A0);
+                em_addr(".mode_w", R_A1);
+                em_varargs0();
+                em_call("fopen");
+                em_store_var(vars[fi].offset, R_RES);
                 int fail_l = new_label(), end_l = new_label();
-                emit("    movq %d(%%rbp), %%rax\n", vars[fi].offset);
-                emit("    testq %%rax, %%rax\n");
-                emit("    je L%d\n", fail_l);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    leaq .fmt_num(%%rip), %%rsi\n");
-                emit("    movq %d(%%rbp), %%rdx\n", vars[ni].offset);
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fprintf\n");
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    call fclose\n");
-                emit("    movq $1, %%rax\n");
-                emit("    jmp L%d\n", end_l);
-                emit("L%d:\n", fail_l);
-                emit("    movq $0, %%rax\n");
-                emit("L%d:\n", end_l);
+                em_load_var(vars[fi].offset, R_RES);
+                em_cbz(R_RES, fail_l);
+                em_load_var(vars[fi].offset, R_A0);
+                em_addr(".fmt_num", R_A1);
+                em_load_var(vars[ni].offset, R_A2);
+                em_varargs0();
+                em_call("fprintf");
+                em_load_var(vars[fi].offset, R_A0);
+                em_call("fclose");
+                em_imm(1);
+                em_jmp(end_l);
+                em_label(fail_l);
+                em_imm(0);
+                em_label(end_l);
                 return 0;
             }
             if (strcmp(bname, "load_num") == 0) {
@@ -414,29 +624,28 @@ static int parse_factor(void) {
                 int ni = add_var("__bt_num", 0);
                 int fn = add_var("__bt_name", 0);
                 int fi = add_var("__bt_file", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fn].offset);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fn].offset);
-                emit("    leaq .mode_r(%%rip), %%rsi\n");
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fopen\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fi].offset);
+                em_pop(R_RES);
+                em_store_var(vars[fn].offset, R_RES);
+                em_load_var(vars[fn].offset, R_A0);
+                em_addr(".mode_r", R_A1);
+                em_varargs0();
+                em_call("fopen");
+                em_store_var(vars[fi].offset, R_RES);
                 int fail_l = new_label(), end_l = new_label();
-                emit("    movq %d(%%rbp), %%rax\n", vars[fi].offset);
-                emit("    testq %%rax, %%rax\n");
-                emit("    je L%d\n", fail_l);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    leaq .fmt_in(%%rip), %%rsi\n");
-                emit("    leaq %d(%%rbp), %%rdx\n", vars[ni].offset);
-                emit("    xorl %%eax, %%eax\n");
-                emit("    call fscanf\n");
-                emit("    movq %d(%%rbp), %%rdi\n", vars[fi].offset);
-                emit("    call fclose\n");
-                emit("    movq %d(%%rbp), %%rax\n", vars[ni].offset);
-                emit("    jmp L%d\n", end_l);
-                emit("L%d:\n", fail_l);
-                emit("    movq $0, %%rax\n");
-                emit("L%d:\n", end_l);
+                em_load_var(vars[fi].offset, R_RES);
+                em_cbz(R_RES, fail_l);
+                em_load_var(vars[fi].offset, R_A0);
+                em_addr(".fmt_in", R_A1);
+                em_lea_var(vars[ni].offset, R_A2);
+                em_varargs0();
+                em_call("fscanf");
+                em_load_var(vars[fi].offset, R_A0);
+                em_call("fclose");
+                em_load_var(vars[ni].offset, R_RES);
+                em_jmp(end_l);
+                em_label(fail_l);
+                em_imm(0);
+                em_label(end_l);
                 return 0;
             }
             // ---- v6 builtins (bridge.c, native - no other language) ----
@@ -448,40 +657,40 @@ static int parse_factor(void) {
                 used_bridge = 1;
                 int fi = add_var("__bt_name", 0);
                 int pi = add_var("__bt_num", 0);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[fi].offset);
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %d(%%rbp)\n", vars[pi].offset);
-                emit("    movq %d(%%rbp), %%rdi\n", vars[pi].offset);
-                emit("    movq %d(%%rbp), %%rsi\n", vars[fi].offset);
-                emit("    call velo_serve\n");
+                em_pop(R_RES);
+                em_store_var(vars[fi].offset, R_RES);
+                em_pop(R_RES);
+                em_store_var(vars[pi].offset, R_RES);
+                em_load_var(vars[pi].offset, R_A0);
+                em_load_var(vars[fi].offset, R_A1);
+                em_call("velo_serve");
                 return 0;
             }
             if (strcmp(bname, "fetch") == 0 || strcmp(bname, "upper") == 0 ||
                 strcmp(bname, "lower") == 0) {
                 if (nargs != 1) die_line(call_line, "'%s!' takes 1 value: text", bname);
                 used_bridge = 1;
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %%rdi\n");
-                if (strcmp(bname, "fetch") == 0) emit("    call velo_fetch\n");
-                else if (strcmp(bname, "upper") == 0) emit("    call velo_upper\n");
-                else emit("    call velo_lower\n");
+                em_pop(R_RES);
+                em_mov(R_A0, R_RES);
+                if (strcmp(bname, "fetch") == 0) em_call("velo_fetch");
+                else if (strcmp(bname, "upper") == 0) em_call("velo_upper");
+                else em_call("velo_lower");
                 return 1; // text
             }
             if (strcmp(bname, "sleep") == 0) {
                 if (nargs != 1) die_line(call_line, "'sleep!' takes 1 value: seconds");
                 used_bridge = 1;
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %%rdi\n");
-                emit("    call velo_sleep\n");
+                em_pop(R_RES);
+                em_mov(R_A0, R_RES);
+                em_call("velo_sleep");
                 return 0;
             }
             if (strcmp(bname, "exists") == 0) {
                 if (nargs != 1) die_line(call_line, "'exists!' takes 1 value: file name");
                 used_bridge = 1;
-                emit("    popq %%rax\n");
-                emit("    movq %%rax, %%rdi\n");
-                emit("    call velo_exists\n");
+                em_pop(R_RES);
+                em_mov(R_A0, R_RES);
+                em_call("velo_exists");
                 return 0; // 1 = exists, 0 = not
             }
         }
@@ -492,7 +701,7 @@ static int parse_factor(void) {
             if (lv->kind != T_IDENT) die_line(lv->line, "expected a list name after 'len!'");
             int idx = find_var(lv->text);
             if (idx < 0 || !vars[idx].is_list) die_line(lv->line, "'len!' needs a list, '%s' is not one", lv->text);
-            emit("    movq __vllen%d(%%rip), %%rax\n", vars[idx].aux_id);
+            em_load_len(vars[idx].aux_id);
             return 0;
         }
         // function call: name! args (args on the same line as the call)
@@ -503,16 +712,16 @@ static int parse_factor(void) {
             next_tok(); next_tok(); // name !
             int nargs = 0;
             if (peek()->line == call_line && peek()->kind != T_CLOSE && peek()->kind != T_EOF && peek()->kind != T_ARROW) {
-                parse_expr(); emit("    pushq %%rax\n"); nargs++;
+                parse_expr(); em_push(R_RES); nargs++;
                 while (peek()->kind == T_COMMA) {
                     next_tok();
-                    parse_expr(); emit("    pushq %%rax\n"); nargs++;
+                    parse_expr(); em_push(R_RES); nargs++;
                 }
             }
             if (nargs != funcs[fi].nparams)
                 die_line(t->line, "'%s' takes %d value(s), you gave %d", t->text, funcs[fi].nparams, nargs);
-            for (int i = nargs - 1; i >= 0; i--) emit("    popq %s\n", argregs[i]);
-            emit("    call fn_%s\n", t->text);
+            for (int i = nargs - 1; i >= 0; i--) em_pop_arg(i);
+            em_call_fn(t->text);
             return funcs[fi].ret_str;
         }
         // list read: nums[2]
@@ -524,14 +733,11 @@ static int parse_factor(void) {
             next_tok(); next_tok(); // name [
             parse_expr(); // index -> rax
             expect_kind(T_RBRACK, "']' after list index");
-            emit("    movq %%rax, %%rcx\n");
+            em_mov(R_LEFT, R_RES);
             int err_l = new_label(), ok_l = new_label();
-            emit("    cmpq $0, %%rcx\n");
-            emit("    jl L%d\n", err_l);
-            emit("    cmpq $64, %%rcx\n");
-            emit("    jge L%d\n", err_l);
-            emit("    leaq __vl%d(%%rip), %%rax\n", vars[idx].aux_id);
-            emit("    movq (%%rax,%%rcx,8), %%rax\n");
+            em_cmp_imm_jcc(R_LEFT, 0, "jl", "blt", err_l);
+            em_cmp_imm_jcc(R_LEFT, 64, "jge", "bge", err_l);
+            em_list_read(vars[idx].aux_id);
             emit_err_block(err_l, ok_l, "Velo error: list index out of range (0..63)");
             return 0;
         }
@@ -539,7 +745,7 @@ static int parse_factor(void) {
         if (idx < 0) die_line(t->line, "unknown name '%s'", t->text);
         if (vars[idx].is_list) die_line(t->line, "'%s' is a list - show one item like %s[0], not the whole list", t->text, t->text);
         next_tok();
-        emit("    movq %d(%%rbp), %%rax\n", vars[idx].offset);
+        em_load_var(vars[idx].offset, R_RES);
         return vars[idx].is_str;
     }
     die_line(t->line, "expected a value");
@@ -549,23 +755,20 @@ static int parse_term(void) {
     int is_str = parse_factor();
     while (peek()->kind == T_STAR || peek()->kind == T_SLASH || peek()->kind == T_MOD) {
         TokKind op = next_tok()->kind;
-        emit("    pushq %%rax\n");
+        em_push(R_RES);
         parse_factor();
         if (op == T_STAR) {
-            emit("    popq %%rcx\n");
-            emit("    imulq %%rcx, %%rax\n");
+            em_pop(R_LEFT);
+            em_mul();
         } else {
             // left in rcx after pop, right in rax -> move right to rbx
             // SECURITY: division by zero crashes the program with SIGFPE.
             // Check first, die with a message instead.
-            emit("    movq %%rax, %%rbx\n");
+            em_mov(R_DIV, R_RES);
             int err_l = new_label(), ok_l = new_label();
-            emit("    testq %%rbx, %%rbx\n");
-            emit("    je L%d\n", err_l);
-            emit("    popq %%rax\n");
-            emit("    cqo\n");
-            emit("    idivq %%rbx\n");
-            if (op == T_MOD) emit("    movq %%rdx, %%rax\n");
+            em_cbz(R_DIV, err_l);
+            em_pop(R_RES);
+            if (op == T_MOD) em_mod(); else em_div();
             emit_err_block(err_l, ok_l, "Velo error: division by zero");
         }
     }
@@ -575,19 +778,17 @@ static int parse_expr(void) {
     int is_str = parse_term();
     while (peek()->kind == T_PLUS || peek()->kind == T_MINUS) {
         TokKind op = next_tok()->kind;
-        emit("    pushq %%rax\n");
+        em_push(R_RES);
         parse_term();
-        emit("    popq %%rcx\n");
-        if (op == T_PLUS) emit("    addq %%rax, %%rcx\n");
-        else emit("    subq %%rax, %%rcx\n");
-        emit("    movq %%rcx, %%rax\n");
+        em_pop(R_LEFT);
+        if (op == T_PLUS) em_add(); else em_sub();
     }
     return is_str;
 }
 // condition: left comp right, jump to false_label if condition is FALSE
 static void parse_condition(int false_label) {
     parse_expr(); // left -> rax
-    emit("    pushq %%rax\n");
+    em_push(R_RES);
     Token *op = next_tok();
     const char *jmp = NULL;
     if (op->kind == T_EQ) jmp = "jne";
@@ -598,9 +799,8 @@ static void parse_condition(int false_label) {
     else if (op->kind == T_LE) jmp = "jg";
     else die_line(op->line, "expected a comparison (== != > < >= <=)");
     parse_expr(); // right -> rax
-    emit("    popq %%rcx\n");
-    emit("    cmpq %%rax, %%rcx\n"); // rcx - rax  (left - right)
-    emit("    %s L%d\n", jmp, false_label);
+    em_pop(R_LEFT);
+    em_cmp_jump(jmp, false_label); // left - right
 }
 
 // ---------- statements ----------
@@ -613,14 +813,14 @@ static void parse_statement(void) {
         next_tok();
         int is_str = parse_expr();
         if (is_str) {
-            emit("    movq %%rax, %%rsi\n");
-            emit("    leaq .fmt_str(%%rip), %%rdi\n");
+            em_mov(R_A1, R_RES);
+            em_addr(".fmt_str", R_A0);
         } else {
-            emit("    movq %%rax, %%rsi\n");
-            emit("    leaq .fmt_int(%%rip), %%rdi\n");
+            em_mov(R_A1, R_RES);
+            em_addr(".fmt_int", R_A0);
         }
-        emit("    xorl %%eax, %%eax\n");
-        emit("    call printf\n");
+        em_varargs0();
+        em_call("printf");
         return;
     }
     if (t->kind == T_IDENT && strcmp(t->text, "take") == 0) {
@@ -632,19 +832,19 @@ static void parse_statement(void) {
         if (idx >= 0 && vars[idx].is_str) {
             // text input: read one word into this variable's buffer
             aux_kind[vars[idx].aux_id] = 2;
-            emit("    leaq .fmt_ins(%%rip), %%rdi\n");
-            emit("    leaq __vs%d(%%rip), %%rsi\n", vars[idx].aux_id);
-            emit("    xorl %%eax, %%eax\n");
-            emit("    call scanf\n");
-            emit("    leaq __vs%d(%%rip), %%rax\n", vars[idx].aux_id);
-            emit("    movq %%rax, %d(%%rbp)\n", vars[idx].offset);
+            em_addr(".fmt_ins", R_A0);
+            char _vs[32]; snprintf(_vs, sizeof(_vs), "__vs%d", vars[idx].aux_id); em_addr(_vs, R_A1);
+            em_varargs0();
+            em_call("scanf");
+            em_addr(_vs, R_RES);
+            em_store_var(vars[idx].offset, R_RES);
         } else {
             // number input (a new name becomes a number)
             idx = add_var(name->text, 0);
-            emit("    leaq .fmt_in(%%rip), %%rdi\n");
-            emit("    leaq %d(%%rbp), %%rsi\n", vars[idx].offset);
-            emit("    xorl %%eax, %%eax\n");
-            emit("    call scanf\n");
+            em_addr(".fmt_in", R_A0);
+            em_lea_var(vars[idx].offset, R_A1);
+            em_varargs0();
+            em_call("scanf");
         }
         return;
     }
@@ -653,8 +853,7 @@ static void parse_statement(void) {
         if (!in_func) die_line(t->line, "'give' only inside work");
         int is_str = parse_expr();
         if (cur_func_idx >= 0) funcs[cur_func_idx].ret_str = is_str;
-        emit("    leave\n");
-        emit("    ret\n");
+        em_leave_ret();
         return;
     }
     if (t->kind == T_IDENT && strcmp(t->text, "work") == 0) {
@@ -679,19 +878,16 @@ static void parse_statement(void) {
         int saved_cur = cur_func_idx; cur_func_idx = fi;
         in_func = 1;
         emit("fn_%s:\n", name->text);
-        emit("    pushq %%rbp\n");
-        emit("    movq %%rsp, %%rbp\n");
-        emit("    subq $2048, %%rsp\n");
+        em_prologue();
         for (int i = 0; i < nparams; i++) {
             int vi = add_var(params[i], 0);
-            emit("    movq %s, %d(%%rbp)\n", argregs[i], vars[vi].offset);
+            em_store_arg(i, vars[vi].offset);
         }
         parse_statements();
         if (is_kw("stop")) die_line(peek()->line, "'stop' only ends the program, not a function");
         expect_kind(T_CLOSE, "'<<<' to close work");
-        emit("    movq $0, %%rax\n");
-        emit("    leave\n");
-        emit("    ret\n");
+        em_imm(0);
+        em_leave_ret();
         in_func = 0;
         cur_func_idx = saved_cur;
         nvars = saved_nvars;
@@ -706,8 +902,8 @@ static void parse_statement(void) {
         parse_statements();
         block_depth--;
         expect_kind(T_CLOSE, "'<<<' to close when");
-        emit("    jmp L%d\n", end_label);
-        emit("L%d:\n", else_label);
+        em_jmp(end_label);
+        em_label(else_label);
         if (is_kw("otherwise")) {
             next_tok();
             expect_kind(T_OPEN, "'>>>' after otherwise");
@@ -716,7 +912,7 @@ static void parse_statement(void) {
             block_depth--;
             expect_kind(T_CLOSE, "'<<<' to close otherwise");
         }
-        emit("L%d:\n", end_label);
+        em_label(end_label);
         return;
     }
     if (t->kind == T_IDENT && strcmp(t->text, "spin") == 0) {
@@ -739,44 +935,40 @@ static void parse_statement(void) {
             char varname[64]; snprintf(varname, sizeof(varname), "%s", var_tok->text);
             int var_idx = add_var(varname, 0);
             parse_expr(); // start -> rax
-            emit("    movq %%rax, %d(%%rbp)\n", vars[var_idx].offset);
+            em_store_var(vars[var_idx].offset, R_RES);
             expect_kw("to");
             // end value -> hidden var
             char endname[64]; snprintf(endname, sizeof(endname), "__end%d", new_label());
             int end_idx = add_var(endname, 0);
             parse_expr(); // end -> rax
-            emit("    movq %%rax, %d(%%rbp)\n", vars[end_idx].offset);
+            em_store_var(vars[end_idx].offset, R_RES);
             expect_kind(T_OPEN, "'>>>' after spin");
             int start_label = new_label(), end_label = new_label();
             loop_start[loop_depth] = start_label; loop_end[loop_depth] = end_label; loop_depth++;
-            emit("L%d:\n", start_label);
-            emit("    movq %d(%%rbp), %%rax\n", vars[var_idx].offset);
-            emit("    cmpq %d(%%rbp), %%rax\n", vars[end_idx].offset);
-            emit("    jg L%d\n", end_label);
+            em_label(start_label);
+            em_loop_check(vars[var_idx].offset, vars[end_idx].offset, end_label);
             block_depth++;
             parse_statements();
             block_depth--;
             expect_kind(T_CLOSE, "'<<<' to close spin");
-            emit("    movq %d(%%rbp), %%rax\n", vars[var_idx].offset);
-            emit("    incq %%rax\n");
-            emit("    movq %%rax, %d(%%rbp)\n", vars[var_idx].offset);
-            emit("    jmp L%d\n", start_label);
-            emit("L%d:\n", end_label);
+            em_loop_inc(vars[var_idx].offset);
+            em_jmp(start_label);
+            em_label(end_label);
             loop_depth--;
             return;
         } else {
             // while-style: spin <condition> >>>
             int start_label = new_label(), end_label = new_label();
             loop_start[loop_depth] = start_label; loop_end[loop_depth] = end_label; loop_depth++;
-            emit("L%d:\n", start_label);
+            em_label(start_label);
             parse_condition(end_label);
             expect_kind(T_OPEN, "'>>>' after spin");
             block_depth++;
             parse_statements();
             block_depth--;
             expect_kind(T_CLOSE, "'<<<' to close spin");
-            emit("    jmp L%d\n", start_label);
-            emit("L%d:\n", end_label);
+            em_jmp(start_label);
+            em_label(end_label);
             loop_depth--;
             return;
         }
@@ -784,13 +976,13 @@ static void parse_statement(void) {
     if (t->kind == T_IDENT && strcmp(t->text, "halt") == 0) {
         next_tok();
         if (loop_depth == 0) die_line(t->line, "'halt' only inside spin");
-        emit("    jmp L%d\n", loop_end[loop_depth - 1]);
+        em_jmp(loop_end[loop_depth - 1]);
         return;
     }
     if (t->kind == T_IDENT && strcmp(t->text, "skip") == 0) {
         next_tok();
         if (loop_depth == 0) die_line(t->line, "'skip' only inside spin");
-        emit("    jmp L%d\n", loop_start[loop_depth - 1]);
+        em_jmp(loop_start[loop_depth - 1]);
         return;
     }
     // function call as a statement: jog! 5, 3 (result thrown away),
@@ -807,12 +999,12 @@ static void parse_statement(void) {
         if (peek()->kind != T_RBRACK) {
             int s = parse_expr();
             if (s) die_line(t->line, "lists hold numbers, not text");
-            emit("    pushq %%rax\n"); count++;
+            em_push(R_RES); count++;
             while (peek()->kind == T_COMMA) {
                 next_tok();
                 int s2 = parse_expr();
                 if (s2) die_line(t->line, "lists hold numbers, not text");
-                emit("    pushq %%rax\n"); count++;
+                em_push(R_RES); count++;
             }
         }
         if (count > 64) die_line(t->line, "a list holds at most 64 numbers");
@@ -823,11 +1015,8 @@ static void parse_statement(void) {
         int idx = add_var(name->text, 0);
         vars[idx].is_list = 1;
         aux_kind[vars[idx].aux_id] = 1;
-        for (int i = count - 1; i >= 0; i--) {
-            emit("    popq %%rax\n");
-            emit("    movq %%rax, __vl%d+%d(%%rip)\n", vars[idx].aux_id, i * 8);
-        }
-        emit("    movq $%d, __vllen%d(%%rip)\n", count, vars[idx].aux_id);
+        for (int i = count - 1; i >= 0; i--) em_list_store_item(vars[idx].aux_id, i);
+        em_set_len(vars[idx].aux_id, count);
         return;
     }
     // assignment:  <expr> -> <name>   or   <expr> -> <list>[<index>]
@@ -851,25 +1040,22 @@ static void store_to_target(int is_str) {
         if (idx < 0 || !vars[idx].is_list) die_line(name->line, "'%s' is not a list", name->text);
         if (is_str) die_line(name->line, "lists hold numbers, not text");
         next_tok(); // [
-        emit("    pushq %%rax\n"); // value
+        em_push(R_RES); // value
         parse_expr(); // index -> rax
         expect_kind(T_RBRACK, "']' after list index");
-        emit("    movq %%rax, %%rcx\n");
+        em_mov(R_LEFT, R_RES);
         // SECURITY: bounds check 0..63 - without it, 99 -> nums[100]
         // writes past the array and corrupts the program's own memory.
         int err_l = new_label(), ok_l = new_label();
-        emit("    cmpq $0, %%rcx\n");
-        emit("    jl L%d\n", err_l);
-        emit("    cmpq $64, %%rcx\n");
-        emit("    jge L%d\n", err_l);
-        emit("    popq %%rax\n");
-        emit("    leaq __vl%d(%%rip), %%rdx\n", vars[idx].aux_id);
-        emit("    movq %%rax, (%%rdx,%%rcx,8)\n");
+        em_cmp_imm_jcc(R_LEFT, 0, "jl", "blt", err_l);
+        em_cmp_imm_jcc(R_LEFT, 64, "jge", "bge", err_l);
+        em_pop(R_RES);
+        em_list_write(vars[idx].aux_id);
         emit_err_block(err_l, ok_l, "Velo error: list index out of range (0..63)");
         return;
     }
     int idx = add_var(name->text, is_str);
-    emit("    movq %%rax, %d(%%rbp)\n", vars[idx].offset);
+    em_store_var(vars[idx].offset, R_RES);
 }
 
 static void parse_statements(void) {
@@ -987,18 +1173,62 @@ static int exists_file_check(const char *p) {
     return 0;
 }
 
+// Pick the C compiler that assembles the generated .s file.
+// Termux has clang, not gcc, so try gcc, then cc, then clang.
+// VELO_CC overrides (used to cross-compile, e.g. aarch64-linux-gnu-gcc).
+static const char *find_cc(void) {
+    const char *e = getenv("VELO_CC");
+    if (e && e[0]) return e;
+    static const char *cands[] = {"gcc", "cc", "clang", NULL};
+    const char *path = getenv("PATH");
+    char dir[1024];
+    for (int i = 0; cands[i]; i++) {
+        if (!path) continue;
+        const char *p = path;
+        while (1) {
+            const char *colon = strchr(p, ':');
+            size_t len = colon ? (size_t)(colon - p) : strlen(p);
+            if (len + 1 + strlen(cands[i]) + 1 < sizeof(dir)) {
+                if (len == 0) snprintf(dir, sizeof(dir), "%s", cands[i]);
+                else { memcpy(dir, p, len); dir[len] = '\0'; strcat(dir, "/"); strcat(dir, cands[i]); }
+                if (access(dir, X_OK) == 0) return cands[i];
+            }
+            if (!colon) break;
+            p = colon + 1;
+        }
+    }
+    return "gcc";
+}
+// Host machine: 1 if this machine is ARM64 (aarch64 / arm64).
+static int host_is_arm(void) {
+    const char *e = getenv("VELO_TARGET");
+    if (e && e[0]) return strcmp(e, "arm64") == 0 || strcmp(e, "aarch64") == 0;
+    char m[64] = "";
+    FILE *p = popen("uname -m 2>/dev/null", "r");
+    if (p) { if (fgets(m, sizeof(m), p)) { m[strcspn(m, "\n")] = '\0'; } pclose(p); }
+    return strcmp(m, "aarch64") == 0 || strcmp(m, "arm64") == 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("Use: velo <file.velo> [-o <output>] [--show-asm]\n");
+        printf("Use: velo <file.velo> [-o <output>] [--show-asm] [--target x86_64|arm64]\n");
         printf("Example: ./velo hello.velo\n");
         return 1;
     }
     const char *src_path = argv[1];
     const char *out_path = NULL;
     int show_asm = 0;
+    // Target: --target arm64 (or x86_64) wins, else VELO_TARGET, else host.
+    target_arm = host_is_arm();
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--show-asm") == 0) show_asm = 1;
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) out_path = argv[++i];
+        else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+            const char *t = argv[++i];
+            if (strcmp(t, "arm64") == 0 || strcmp(t, "aarch64") == 0) target_arm = 1;
+            else if (strcmp(t, "x86_64") == 0 || strcmp(t, "amd64") == 0) target_arm = 0;
+            else { fprintf(stderr, "Velo error: --target must be x86_64 or arm64\n"); return 1; }
+        }
     }
     char default_out[512];
     if (!out_path) {
@@ -1024,19 +1254,16 @@ int main(int argc, char **argv) {
     char *src = expand_bring(src_raw, src_dir, 0);
     lex(src);
     expect_kw("velo");
-    emit("    pushq %%rbp\n");
-    emit("    movq %%rsp, %%rbp\n");
-    emit("    subq $2048, %%rsp\n");
+    em_prologue();
     // seed random from time, once, for roll!
-    emit("    xorl %%edi, %%edi\n");
-    emit("    call time\n");
-    emit("    movq %%rax, %%rdi\n");
-    emit("    call srand\n");
+    em_arg_imm(0, 0);
+    em_call("time");
+    em_mov(R_A0, R_RES);
+    em_call("srand");
     parse_statements();
     expect_kw("stop");
-    emit("    movl $0, %%eax\n");
-    emit("    leave\n");
-    emit("    ret\n");
+    em_imm(0);
+    em_leave_ret();
 
     // write assembly
     char asm_path[600];
@@ -1074,13 +1301,13 @@ int main(int argc, char **argv) {
     fprintf(f, "main:\n");
     fputs(code, f);
     if (fcode) fputs(fcode, f);
-    fprintf(f, "    .section .note.GNU-stack,\"\",@progbits\n");
+    if (!target_arm) fprintf(f, "    .section .note.GNU-stack,\"\",@progbits\n");
     fclose(f);
 
     if (show_asm) {
         FILE *af = fopen(asm_path, "r");
         char line[1024];
-        printf("~~ Velo -> x86-64 assembly ~~\n");
+        printf("~~ Velo -> %s assembly ~~\n", target_arm ? "AArch64" : "x86-64");
         while (fgets(line, sizeof(line), af)) fputs(line, stdout);
         fclose(af);
         printf("~~ end asm ~~\n");
@@ -1104,12 +1331,12 @@ int main(int argc, char **argv) {
         else if (exists_file_check(b3)) bridge = b3;
         else if (exists_file_check(b4)) bridge = b4;
         else { fprintf(stderr, "Velo error: js!/py!/php!/cmd! needs bridge.c, not found\n"); return 1; }
-        snprintf(cmd, sizeof(cmd), "gcc \"%s\" \"%s\" -o \"%s\"", asm_path, bridge, out_path);
+        snprintf(cmd, sizeof(cmd), "%s \"%s\" \"%s\" -o \"%s\"", find_cc(), asm_path, bridge, out_path);
     } else {
-        snprintf(cmd, sizeof(cmd), "gcc \"%s\" -o \"%s\"", asm_path, out_path);
+        snprintf(cmd, sizeof(cmd), "%s \"%s\" -o \"%s\"", find_cc(), asm_path, out_path);
     }
     int rc = system(cmd);
-    if (rc != 0) { fprintf(stderr, "gcc failed to build %s\n", out_path); return 1; }
+    if (rc != 0) { fprintf(stderr, "%s failed to build %s\n", find_cc(), out_path); return 1; }
     printf("Built native: %s  (run it with ./%s)\n", out_path, out_path);
     return 0;
 }

@@ -1,14 +1,18 @@
 #!/bin/sh
-# Velo installer — one command, every x86-64 Linux, Termux and Intel macOS.
+# Velo installer — one command, x86-64 and ARM64 (AArch64) Linux, Termux and macOS.
 #
 #   curl -fsSL https://raw.githubusercontent.com/yousuf323218/velo/main/install.sh | bash
 #
 # What it does:
 #   1. Installs build tools (gcc/clang, curl, git, tar, gzip, xz)
+#      — on Termux it also installs nodejs, python and php, because the
+#      downloaded glibc runtimes cannot run under Termux (Bionic libc)
 #   2. Clones https://github.com/yousuf323218/velo into ~/.velo/src
-#   3. Builds velo + vil (native, from C source)
+#   3. Builds velo + vil (native, from C source — x86-64 or AArch64
+#      assembly, whichever machine this is)
 #   4. Runs `vil setup --fix` — downloads Node/Python/PHP/Composer
 #      into ~/.velo/runtimes (official sources, sha256-checked, no sudo)
+#      On Termux this step uses the pkg runtimes instead (see step 1).
 #   5. Puts `velo` and `vil` on your PATH, so `velo` just works.
 #
 # Env vars: VELO_HOME (default ~/.velo), VELO_SKIP_DEPS=1, VELO_SKIP_SETUP=1
@@ -21,15 +25,13 @@ SRC="$VELO_HOME/src"
 say() { printf '%s\n' "$*"; }
 die() { printf 'Velo install failed: %s\n' "$*" >&2; exit 1; }
 
-# ---------- 1. CPU: Velo emits x86-64 assembly, so it needs x86-64 ----------
+# ---------- 1. CPU: Velo emits native assembly, x86-64 or AArch64 ----------
 ARCH="$(uname -m 2>/dev/null || echo unknown)"
 case "$ARCH" in
-    x86_64|amd64) ;;
+    x86_64|amd64|aarch64|arm64) ;;
     *)
-        die "Velo needs an x86-64 (64-bit Intel/AMD) machine, but this one is '$ARCH'.
-The Velo compiler generates x86-64 assembly, so it cannot run on ARM yet
-(most phones, Apple Silicon Macs, Raspberry Pi). ARM support is planned —
-for now, use an x86-64 Linux machine or VM."
+        die "Velo supports 64-bit x86-64 and ARM64 (aarch64) only, but this machine is '$ARCH'.
+32-bit ARM, RISC-V and other CPUs are not supported yet."
         ;;
 esac
 
@@ -62,8 +64,11 @@ fi
 if [ "${VELO_SKIP_DEPS:-0}" != "1" ]; then
     say "Installing build tools..."
     if [ "$IS_TERMUX" = "1" ]; then
-        pkg install -y clang curl git tar gzip xz 2>/dev/null \
-            || die "pkg install failed. Try: pkg install clang curl git tar gzip xz"
+        # Termux runs on Bionic libc, so the glibc Node/Python/PHP
+        # binaries that `vil setup --fix` downloads cannot run there.
+        # Install the runtimes from Termux packages instead.
+        pkg install -y clang curl git tar gzip xz nodejs python php 2>/dev/null \
+            || die "pkg install failed. Try: pkg install clang curl git tar gzip xz nodejs python php"
         CC=clang
     elif [ "$OS" = "Darwin" ]; then
         if ! command -v cc >/dev/null 2>&1; then

@@ -38,6 +38,20 @@ static int file_exists(const char *p) {
 // runtimes/ next to the compiler, so no separate Python/Node/PHP
 // install is needed. Search ./runtimes, $VELO_RUNTIMES, then the
 // Velo v5 folder, then fall back to the system runtime by name.
+// Host machine: 1 if this machine is ARM64 (aarch64 / arm64).
+// The bundled runtimes are x86-64 binaries, so on ARM they must be skipped
+// (an x86-64 node cannot run on a phone). VELO_TARGET overrides for tests.
+static int host_is_arm(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *e = getenv("VELO_TARGET");
+    if (e && e[0]) { cached = strcmp(e, "arm64") == 0 || strcmp(e, "aarch64") == 0; return cached; }
+    char m[64] = "";
+    FILE *p = popen("uname -m 2>/dev/null", "r");
+    if (p) { if (fgets(m, sizeof(m), p)) m[strcspn(m, "\n")] = '\0'; pclose(p); }
+    cached = strcmp(m, "aarch64") == 0 || strcmp(m, "arm64") == 0;
+    return cached;
+}
 static const char *find_runtime(const char *rel, const char *fallback) {
     static char buf[1024];
     const char *home = getenv("HOME");
@@ -45,18 +59,27 @@ static const char *find_runtime(const char *rel, const char *fallback) {
     if (env) {
         snprintf(buf, sizeof(buf), "%s/%s", env, rel);
         if (file_exists(buf)) return buf;
+        // `vil setup --fix` installs runtimes as <dir>/bin/<name>
+        // (php lives at bin/php, not php/php). Try that too.
+        const char *base = strrchr(rel, '/');
+        base = base ? base + 1 : rel;
+        snprintf(buf, sizeof(buf), "%s/bin/%s", env, base);
+        if (file_exists(buf)) return buf;
     }
-    snprintf(buf, sizeof(buf), "./runtimes/%s", rel);
-    if (file_exists(buf)) return buf;
-    snprintf(buf, sizeof(buf), "./v6/runtimes/%s", rel);
-    if (file_exists(buf)) return buf;
-    snprintf(buf, sizeof(buf), "./v5/runtimes/%s", rel);
-    if (file_exists(buf)) return buf;
-    if (home) {
-        snprintf(buf, sizeof(buf), "%s/workspace/velo-language/v6/runtimes/%s", home, rel);
+    // Bundled runtimes are x86-64 only - never use them on ARM.
+    if (!host_is_arm()) {
+        snprintf(buf, sizeof(buf), "./runtimes/%s", rel);
         if (file_exists(buf)) return buf;
-        snprintf(buf, sizeof(buf), "%s/workspace/velo-language/v5/runtimes/%s", home, rel);
+        snprintf(buf, sizeof(buf), "./v6/runtimes/%s", rel);
         if (file_exists(buf)) return buf;
+        snprintf(buf, sizeof(buf), "./v5/runtimes/%s", rel);
+        if (file_exists(buf)) return buf;
+        if (home) {
+            snprintf(buf, sizeof(buf), "%s/workspace/velo-language/v6/runtimes/%s", home, rel);
+            if (file_exists(buf)) return buf;
+            snprintf(buf, sizeof(buf), "%s/workspace/velo-language/v5/runtimes/%s", home, rel);
+            if (file_exists(buf)) return buf;
+        }
     }
     return fallback;
 }

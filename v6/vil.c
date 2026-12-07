@@ -97,13 +97,41 @@ static int find_velo(char *out, size_t sz) {
     return 0;
 }
 
+static int capture_first(const char *cmd, char *out, size_t sz);
+
+// Host machine: 1 if this machine is ARM64 (aarch64 / arm64).
+// The bundled runtimes are x86-64 binaries, so on ARM they must be skipped
+// (an x86-64 node cannot run on a phone). VELO_TARGET overrides for tests.
+static int host_is_arm(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *e = getenv("VELO_TARGET");
+    if (e && e[0]) { cached = strcmp(e, "arm64") == 0 || strcmp(e, "aarch64") == 0; return cached; }
+    char m[64] = "";
+    capture_first("uname -m 2>/dev/null", m, sizeof(m));
+    cached = strcmp(m, "aarch64") == 0 || strcmp(m, "arm64") == 0;
+    return cached;
+}
+// Termux (Android): the downloaded glibc runtimes cannot run there
+// (Termux uses Android's Bionic libc, not glibc). Runtimes on Termux
+// come from the Termux packages: pkg install nodejs python php.
+static int is_termux(void) {
+    const char *p = getenv("PREFIX");
+    if (p && strstr(p, "com.termux")) return 1;
+    char o[64] = "";
+    capture_first("uname -o 2>/dev/null", o, sizeof(o));
+    return strcmp(o, "Android") == 0;
+}
+
 // Bundled runtimes: runtimes/ next to vil, or in the Velo v5 folder.
 // Returns 1 and fills out with the runtimes dir, or 0 if none found.
+// On ARM the bundled x86-64 runtimes are skipped (see host_is_arm).
 static int find_runtimes(char *out, size_t sz) {
     const char *home = getenv("HOME");
     const char *env = getenv("VELO_RUNTIMES");
     char c0[1024], c1[1024], c2[1024];
     if (env) { snprintf(out, sz, "%s", env); if (exists_dir(out)) return 1; }
+    if (host_is_arm()) return 0;
     snprintf(c0, sizeof(c0), "./runtimes");
     if (exists_dir(c0)) { snprintf(out, sz, "%s", c0); return 1; }
     snprintf(c1, sizeof(c1), "./v6/runtimes");
@@ -479,7 +507,10 @@ static int verify_sha256_sidecar(const char *dir, const char *file) {
 }
 static int detect_arch(char *node_arch, size_t nsz, char *php_arch, size_t psz) {
     char m[64] = "", s[64] = "";
-    capture_first("uname -m 2>/dev/null", m, sizeof(m));
+    // VELO_TARGET overrides the machine (arm64/aarch64/x86_64) - for tests.
+    const char *e = getenv("VELO_TARGET");
+    if (e && e[0]) snprintf(m, sizeof(m), "%s", e);
+    else capture_first("uname -m 2>/dev/null", m, sizeof(m));
     capture_first("uname -s 2>/dev/null", s, sizeof(s));
     if (strcmp(s, "Linux") == 0) {
         if (strcmp(m, "x86_64") == 0 || strcmp(m, "amd64") == 0) { snprintf(node_arch, nsz, "linux-x64"); snprintf(php_arch, psz, "linux-x86_64"); return 1; }
@@ -492,6 +523,7 @@ static int detect_arch(char *node_arch, size_t nsz, char *php_arch, size_t psz) 
     return 0;
 }
 static int fix_node(void) {
+    if (is_termux()) { printf("  node: Termux - install with: pkg install nodejs\n"); return 0; }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
     snprintf(p, sizeof(p), "%s/node", ubin);
@@ -542,6 +574,7 @@ static int fix_node(void) {
     return 0;
 }
 static int fix_php(void) {
+    if (is_termux()) { printf("  php: Termux - install with: pkg install php\n"); return 0; }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
     snprintf(p, sizeof(p), "%s/php", ubin);
@@ -603,6 +636,12 @@ static int fix_php(void) {
     return 0;
 }
 static int fix_composer(void) {
+    // composer.phar is pure PHP, so it runs on Termux's PHP too - only
+    // refuse when PHP itself is still missing there.
+    if (is_termux()) {
+        ToolInfo php; probe_php(&php);
+        if (!php.ready) { printf("  composer: Termux - needs PHP from: pkg install php\n"); return 0; }
+    }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
     snprintf(p, sizeof(p), "%s/composer", ubin);
@@ -641,7 +680,18 @@ static int fix_python(void) {
     char p[1200];
     snprintf(p, sizeof(p), "%s/python3", ubin);
     if (is_exec_file(p)) { printf("  python3: already installed in ~/.velo/runtimes, skipping\n"); return 1; }
-    const char *file = "cpython-3.12.7%2B20241016-x86_64-unknown-linux-gnu-install_only.tar.gz";
+    if (is_termux()) { printf("  python3: Termux - install with: pkg install python\n"); return 0; }
+    char narch[32], parch[32];
+    const char *pyarch = NULL;
+    if (detect_arch(narch, sizeof(narch), parch, sizeof(parch))) {
+        if (strcmp(narch, "linux-x64") == 0) pyarch = "x86_64-unknown-linux-gnu";
+        else if (strcmp(narch, "linux-arm64") == 0) pyarch = "aarch64-unknown-linux-gnu";
+        else if (strcmp(narch, "darwin-x64") == 0) pyarch = "x86_64-apple-darwin";
+        else if (strcmp(narch, "darwin-arm64") == 0) pyarch = "aarch64-apple-darwin";
+    }
+    if (!pyarch) { printf("  python3: unsupported platform - install Python by hand\n"); return 0; }
+    char file[128];
+    snprintf(file, sizeof(file), "cpython-3.12.7%%2B20241016-%s-install_only.tar.gz", pyarch);
     char cache[1200]; snprintf(cache, sizeof(cache), "%s/.cache", root);
     mkdir_p(cache);
     char fpath[1500]; snprintf(fpath, sizeof(fpath), "%s/%s", cache, file);
