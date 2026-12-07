@@ -72,15 +72,24 @@ if [ "${VELO_SKIP_DEPS:-0}" != "1" ]; then
         # when every package installed fine. So on failure, check what
         # is actually present instead of dying outright.
         pkg install -y clang curl git tar gzip xz nodejs python php 2>/dev/null || {
-            # Fallback: install straight with apt, skipping pkg's update
-            # step (a broken third-party repo cannot fail this one).
-            apt-get install -y clang curl git tar gzip xz nodejs python php 2>/dev/null || true
+            # Fallback: retry each missing package on its own, WITH the
+            # error shown (no 2>/dev/null), so a real apt error is visible
+            # instead of a bare "failed".
+            for p in clang curl git tar gzip xz nodejs python php; do
+                case "$p" in
+                    nodejs) b=node ;; python) b=python ;; *) b=$p ;;
+                esac
+                if ! command -v "$b" >/dev/null 2>&1; then
+                    say "Installing $p ..."
+                    apt-get install -y "$p" || pkg install -y "$p" || say "(could not install $p — see the error above)"
+                fi
+            done
             MISSING=""
             for t in clang curl git tar gzip xz node python php; do
                 command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"
             done
             if [ -n "$MISSING" ]; then
-                die "pkg install failed (still missing:$MISSING). Try: pkg install clang curl git tar gzip xz nodejs python php"
+                die "still missing:$MISSING — run 'pkg install nodejs php' and send the error it prints"
             fi
             say "pkg reported an error, but all tools are present — continuing."
         }
