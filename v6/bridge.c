@@ -87,6 +87,10 @@ static char *run_code(const char *code, const char *ext, const char *runner) {
     }
     char path[256];
     snprintf(path, sizeof(path), ".velo_bridge.%s", ext);
+    // SECURITY: if .velo_bridge.<ext> is a symlink planted by someone
+    // else in this folder, fopen("w") would follow it and overwrite the
+    // target file. Remove it first so we always create a fresh file.
+    unlink(path);
     FILE *f = fopen(path, "w");
     if (!f) return strdup("");
     // PHP files need an opening tag, or PHP prints the code as plain text
@@ -156,7 +160,10 @@ int velo_serve(long port, const char *filepath) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    // SECURITY: bind localhost only, not 0.0.0.0. A Velo server must not
+    // be reachable from the whole network (and the whole internet, on a
+    // public machine) by default - that is how servers get hacked.
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((unsigned short)port);
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(srv); return 0; }
     if (listen(srv, 16) < 0) { close(srv); return 0; }
@@ -177,7 +184,13 @@ int velo_serve(long port, const char *filepath) {
         }
         const char *file = filepath;
         int code = 200;
-        if (strcmp(path, "/") != 0 && strcmp(path, "/index.html") != 0 && path[0] != '\0') {
+        // SECURITY: path traversal. Without this check, GET /../secret
+        // (or /../../etc/passwd) escapes the folder and serves ANY file
+        // the server process can read. Reject ".." anywhere in the path.
+        // (The server never URL-decodes, so %2e%2e stays literal text
+        // and cannot reach a real file.)
+        if (strstr(path, "..")) code = 404;
+        else if (strcmp(path, "/") != 0 && strcmp(path, "/index.html") != 0 && path[0] != '\0') {
             static char alt[600];
             snprintf(alt, sizeof(alt), ".%s", path);
             if (access(alt, R_OK) == 0) file = alt;
@@ -212,8 +225,28 @@ int velo_serve(long port, const char *filepath) {
 }
 
 // velo_fetch(url) - GET a URL with curl, return the body as text.
-// The URL must not contain a single quote. Empty text on failure.
+// SECURITY: the URL goes into a shell command inside single quotes.
+// A URL containing ' (or ; & | $ ` etc.) would break out of the quotes
+// and run arbitrary shell commands - e.g. fetch! "x' ; rm -rf ~ ; '".
+// So only URL-safe characters are allowed; anything else returns "".
+// Allowed: letters, digits, : / ? # . _ ~ % + @ & = - and , ;
+static int url_ok(const char *u) {
+    if (!u || !*u) return 0;
+    if (strncmp(u, "http://", 7) != 0 && strncmp(u, "https://", 8) != 0) return 0;
+    for (const unsigned char *p = (const unsigned char *)u; *p; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+            continue;
+        if (c == ':' || c == '/' || c == '?' || c == '#' || c == '.' || c == '_' ||
+            c == '~' || c == '%' || c == '+' || c == '@' || c == '&' || c == '=' ||
+            c == '-' || c == ',' || c == ';')
+            continue;
+        return 0;
+    }
+    return 1;
+}
 char *velo_fetch(const char *url) {
+    if (!url_ok(url)) return strdup("");
     char cmd[2048];
     snprintf(cmd, sizeof(cmd), "curl -s -L --max-time 30 '%s' 2>/dev/null", url);
     return velo_cmd(cmd);

@@ -121,10 +121,76 @@ static int find_runtimes(char *out, size_t sz) {
 static void user_runtime_root(char *out, size_t sz);
 static int is_exec_file(const char *p);
 
+// SECURITY: package names go into shell commands (pip/npm/composer).
+// A name like "requests; rm -rf ~" would run arbitrary shell. Whitelist
+// per ecosystem; anything else is refused before any command is built.
+static int pkg_name_ok(const char *eco, const char *pkg) {
+    if (!pkg || !*pkg || strlen(pkg) > 200) return 0;
+    if (strcmp(eco, "pip") == 0) {
+        for (const unsigned char *p = (const unsigned char *)pkg; *p; p++) {
+            unsigned char c = *p;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '.' || c == '-' || c == '[' || c == ']' || c == ',' || c == '=')
+                continue;
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(eco, "npm") == 0) {
+        int slash = 0;
+        for (const unsigned char *p = (const unsigned char *)pkg; *p; p++) {
+            unsigned char c = *p;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '.' || c == '-' || c == '@' || c == '~')
+                continue;
+            if (c == '/') { if (++slash > 1) return 0; continue; }
+            return 0;
+        }
+        return 1;
+    }
+    // composer: vendor/package, lowercase
+    int slash = 0;
+    for (const unsigned char *p = (const unsigned char *)pkg; *p; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '.' || c == '-')
+            continue;
+        if (c == '/') { if (++slash > 1) return 0; continue; }
+        return 0;
+    }
+    return slash == 1;
+}
+// SECURITY: registry names are used as file paths (./registry/<name>,
+// ./packages/<name>.velo). A name like "../../etc" would read/write
+// outside those folders. Only plain names are allowed.
+static int registry_name_ok(const char *name) {
+    if (!name || !*name || strlen(name) > 64) return 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '-')
+            continue;
+        return 0;
+    }
+    return 1;
+}
+// SECURITY: file names that go into quoted shell commands (vil build/run).
+// A " or $ or ` in the name would break out of the quotes.
+static int shell_name_ok(const char *s) {
+    if (!s || !*s) return 0;
+    for (const char *p = s; *p; p++)
+        if (*p == '"' || *p == '$' || *p == '`' || *p == '\n') return 0;
+    return 1;
+}
+
 // Install one foreign package with a runtime, in order:
 // bundled runtimes/ -> ~/.velo/runtimes (vil setup --fix) -> system.
 // Returns 0 on success.
 static int install_foreign(const char *eco, const char *pkg) {
+    if (!pkg_name_ok(eco, pkg)) {
+        printf("Refusing to install '%s': not a valid %s package name\n", pkg, eco);
+        return 1;
+    }
     char rt[1024];
     int bundled = find_runtimes(rt, sizeof(rt));
     char urt[1024]; user_runtime_root(urt, sizeof(urt));
@@ -751,6 +817,10 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "new") == 0) {
         if (argc < 3) { printf("Use: vil new <name>\n"); return 1; }
         const char *name = argv[2];
+        if (!registry_name_ok(name)) {
+            printf("Refusing '%s': not a valid package name\n", name);
+            return 1;
+        }
         mkdir_p(name);
         char p[1024];
         snprintf(p, sizeof(p), "%s/velo.toml", name);
@@ -819,6 +889,10 @@ int main(int argc, char **argv) {
         if (strncmp(name, "npm:", 4) == 0) return install_foreign("npm", name + 4);
         if (strncmp(name, "pip:", 4) == 0) return install_foreign("pip", name + 4);
         if (strncmp(name, "composer:", 9) == 0) return install_foreign("php", name + 9);
+        if (!registry_name_ok(name)) {
+            printf("Refusing to install '%s': not a valid Velo package name\n", name);
+            return 1;
+        }
         char dir[1024];
         if (!find_registry_pkg(name, dir, sizeof(dir))) {
             printf("Package '%s' not found in the registry.\nTry: vil search %s\n", name, name);
@@ -842,6 +916,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "build") == 0 || strcmp(cmd, "run") == 0) {
         if (argc < 3) { printf("Use: vil %s <file.velo>\n", cmd); return 1; }
+        if (!shell_name_ok(argv[2])) {
+            printf("Refusing '%s': file name must not contain '\"', '$', '`' or a newline\n", argv[2]);
+            return 1;
+        }
         char velo[1024];
         if (!find_velo(velo, sizeof(velo))) { printf("Velo compiler not found. Build it first: cd v5 && gcc -O2 -o velo velo.c\n"); return 1; }
         char c[2048];

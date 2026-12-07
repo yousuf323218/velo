@@ -51,6 +51,27 @@ far fewer mistakes than it writes Python or C.
 
 ## Install — only Velo, nothing else
 
+One command, on Ubuntu, Debian, Arch, Fedora, Alpine, Termux, Intel macOS —
+any x86-64 Linux. It installs build tools, clones this repo, builds `velo`
+and `vil`, fetches the runtimes, and puts `velo` on your PATH:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yousuf323218/velo/main/install.sh | bash
+```
+
+Then `velo` works from anywhere:
+
+```bash
+velo hello.velo
+./hello
+```
+
+**ARM is not supported yet** (most phones, Apple Silicon Macs, Raspberry Pi):
+the Velo compiler generates x86-64 assembly. The installer tells you so and
+stops, instead of pretending it worked. ARM support is planned.
+
+Manual install, if you prefer:
+
 ```bash
 git clone https://github.com/yousuf323218/velo.git
 cd velo/v6
@@ -164,6 +185,36 @@ velo/
 ├── registry/      vil packages: math, shop, grades, dice, notes
 └── archive/       v0.1 — the first Python prototype, kept for history
 ```
+
+## Security — audited 2026-12-07 (v6)
+
+A language that gets hacked is a server that gets hacked, so v6 was audited
+and these holes were found and fixed — each one tested with a real attack:
+
+| Hole | Attack | Fix |
+|---|---|---|
+| `serve!` path traversal | `GET /../../etc/passwd` served any file the server could read | `..` in any path → 404 |
+| `serve!` on all interfaces | the server listened on 0.0.0.0, reachable from the whole network | binds 127.0.0.1 only |
+| `fetch!` shell injection | `fetch! "x' ; rm -rf ~ ; '"` ran shell commands | URL whitelist (http/https + safe chars only) |
+| `vil install` shell injection | `vil pip install "x; rm -rf ~"` ran shell commands | package-name whitelist per ecosystem |
+| `vil install` / `vil new` path traversal | `vil install ../../etc` read/wrote outside the folders | plain names only |
+| List out of bounds | `nums[100]` read/wrote past the array | runtime check 0..63, clean error |
+| Division by zero | `x / 0` crashed the program (SIGFPE) | runtime check, clean error |
+| `roll! 0` | `rand() % 0` crashed the program | runtime check, clean error |
+| Compiler shell breakout | a `"` in the output name broke out of the gcc command | refused names rejected |
+| Bridge temp-file symlink | a planted `.velo_bridge.py` symlink would be overwritten through | temp file unlinked first |
+
+Also checked and clean: `show` uses a fixed `"%s"` format (no format-string
+bug), the lexer bounds-checks every token at 250 chars, `take` reads at most
+255 chars, bridge output is capped at 8191 bytes, and `bring` only accepts
+`[A-Za-z0-9_]` module names, so it cannot escape its folders.
+
+What is **not** fixed, honestly: `cmd!` runs shell commands on purpose — that
+is its feature, so never run a Velo program you do not trust, the same as
+never running a shell script you do not trust. A Velo program runs with your
+own privileges: `save_text!` writes where you can write, `serve!` serves
+files from its own folder. Deep recursion can still crash a program (stack
+overflow), and the bridge still passes text only.
 
 ## Honest limits
 

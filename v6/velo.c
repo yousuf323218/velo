@@ -211,6 +211,22 @@ static int loop_start[64], loop_end[64], loop_depth = 0;
 static int block_depth = 0;
 static const char *argregs[6] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 
+// SECURITY: runtime guard. Emitted after the normal code of a checked
+// operation: jumps over the error block on success, prints msg and
+// exits(1) on failure. Used for list bounds, division by zero, roll! 0.
+// The message goes into .data via add_str, so it is safe to call during
+// codegen (the .data section is written after parsing).
+static void emit_err_block(int err_l, int ok_l, const char *msg) {
+    int eid = add_str(msg);
+    emit("    jmp L%d\n", ok_l);
+    emit("L%d:\n", err_l);
+    emit("    leaq .LC%d(%%rip), %%rdi\n", eid);
+    emit("    call puts\n");
+    emit("    movq $1, %%rdi\n");
+    emit("    call exit\n");
+    emit("L%d:\n", ok_l);
+}
+
 // ---------- expression codegen: result in %rax, returns 1 if string, 0 if int ----------
 static int parse_expr(void);
 static int parse_term(void);
@@ -282,11 +298,16 @@ static int parse_factor(void) {
                 int ni = add_var("__bt_num", 0);
                 emit("    popq %%rax\n");
                 emit("    movq %%rax, %d(%%rbp)\n", vars[ni].offset);
-                emit("    call rand\n");
                 emit("    movq %d(%%rbp), %%rbx\n", vars[ni].offset);
+                // SECURITY: roll! 0 is rand() % 0 -> SIGFPE crash.
+                int err_l = new_label(), ok_l = new_label();
+                emit("    cmpq $1, %%rbx\n");
+                emit("    jl L%d\n", err_l);
+                emit("    call rand\n");
                 emit("    xorl %%edx, %%edx\n");
                 emit("    divq %%rbx\n");
                 emit("    movq %%rdx, %%rax\n");
+                emit_err_block(err_l, ok_l, "Velo error: roll! needs a number above 0");
                 return 0;
             }
             if (strcmp(bname, "text_len") == 0) {
@@ -495,6 +516,8 @@ static int parse_factor(void) {
             return funcs[fi].ret_str;
         }
         // list read: nums[2]
+        // SECURITY: bounds check 0..63 - without it, nums[100] reads
+        // past the 512-byte array and corrupts the program's own memory.
         if (peek_at(1)->kind == T_LBRACK) {
             int idx = find_var(t->text);
             if (idx < 0 || !vars[idx].is_list) die_line(t->line, "'%s' is not a list", t->text);
@@ -502,8 +525,14 @@ static int parse_factor(void) {
             parse_expr(); // index -> rax
             expect_kind(T_RBRACK, "']' after list index");
             emit("    movq %%rax, %%rcx\n");
+            int err_l = new_label(), ok_l = new_label();
+            emit("    cmpq $0, %%rcx\n");
+            emit("    jl L%d\n", err_l);
+            emit("    cmpq $64, %%rcx\n");
+            emit("    jge L%d\n", err_l);
             emit("    leaq __vl%d(%%rip), %%rax\n", vars[idx].aux_id);
             emit("    movq (%%rax,%%rcx,8), %%rax\n");
+            emit_err_block(err_l, ok_l, "Velo error: list index out of range (0..63)");
             return 0;
         }
         int idx = find_var(t->text);
@@ -527,11 +556,17 @@ static int parse_term(void) {
             emit("    imulq %%rcx, %%rax\n");
         } else {
             // left in rcx after pop, right in rax -> move right to rbx
+            // SECURITY: division by zero crashes the program with SIGFPE.
+            // Check first, die with a message instead.
             emit("    movq %%rax, %%rbx\n");
+            int err_l = new_label(), ok_l = new_label();
+            emit("    testq %%rbx, %%rbx\n");
+            emit("    je L%d\n", err_l);
             emit("    popq %%rax\n");
             emit("    cqo\n");
             emit("    idivq %%rbx\n");
             if (op == T_MOD) emit("    movq %%rdx, %%rax\n");
+            emit_err_block(err_l, ok_l, "Velo error: division by zero");
         }
     }
     return is_str;
@@ -820,9 +855,17 @@ static void store_to_target(int is_str) {
         parse_expr(); // index -> rax
         expect_kind(T_RBRACK, "']' after list index");
         emit("    movq %%rax, %%rcx\n");
+        // SECURITY: bounds check 0..63 - without it, 99 -> nums[100]
+        // writes past the array and corrupts the program's own memory.
+        int err_l = new_label(), ok_l = new_label();
+        emit("    cmpq $0, %%rcx\n");
+        emit("    jl L%d\n", err_l);
+        emit("    cmpq $64, %%rcx\n");
+        emit("    jge L%d\n", err_l);
         emit("    popq %%rax\n");
         emit("    leaq __vl%d(%%rip), %%rdx\n", vars[idx].aux_id);
         emit("    movq %%rax, (%%rdx,%%rcx,8)\n");
+        emit_err_block(err_l, ok_l, "Velo error: list index out of range (0..63)");
         return;
     }
     int idx = add_var(name->text, is_str);
@@ -964,6 +1007,15 @@ int main(int argc, char **argv) {
         if (dot) *dot = '\0';
         // strip directory? keep in same dir, plain name
         out_path = default_out;
+    }
+    // SECURITY: out_path goes into a shell command (gcc "..." -o "...").
+    // The quotes stop most injection, but a " or $ or ` in the name would
+    // break out of them. Refuse such names instead of running the shell.
+    for (const char *q = out_path; *q; q++) {
+        if (*q == '"' || *q == '$' || *q == '`' || *q == '\n') {
+            fprintf(stderr, "Velo error: output name must not contain '\"', '$', '`' or a newline\n");
+            return 1;
+        }
     }
     char *src_raw = read_file(src_path);
     // source dir for bring search

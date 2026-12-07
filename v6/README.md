@@ -129,6 +129,16 @@ One fix during v6: the compiler first linked the old v5 `bridge.c`
 paths. The search now checks v6 first. Lesson: when a version adds new
 bridge functions, the compiler must link that version's bridge.
 
+## Security — audited 2026-12-07
+
+Fixed and tested with real attacks (see the main README for the full table):
+`serve!` path traversal (`..` → 404) and localhost-only bind, `fetch!` URL
+whitelist, `vil` package-name whitelist and path checks, list bounds 0..63,
+division-by-zero and `roll! 0` guards, compiler shell-quote check, bridge
+temp-file symlink defense. `cmd!` still runs shell by design — never run an
+untrusted `.velo` file, just as you would never run an untrusted shell
+script.
+
 ## Limits (still)
 
 - A call eats the whole expression after it (`roll! 6 + 1` = `roll(7)`) —
