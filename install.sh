@@ -66,30 +66,22 @@ if [ "${VELO_SKIP_DEPS:-0}" != "1" ]; then
     if [ "$IS_TERMUX" = "1" ]; then
         # Termux runs on Bionic libc, so the glibc Node/Python/PHP
         # binaries that `vil setup --fix` downloads cannot run there.
-        # Install the runtimes from Termux packages instead.
+        # The runtimes are NOT installed on the system: `vil setup
+        # --fix` downloads the Termux .deb packages and extracts them
+        # into ~/.velo/runtimes/termux, inside Velo. So here only the
+        # build tools are installed - never nodejs/python/php.
         # NOTE: `pkg install` also runs an apt update, and a broken
         # third-party repo (404 on update) fails the whole command even
         # when every package installed fine. So on failure, check what
         # is actually present instead of dying outright.
-        pkg install -y clang curl git tar gzip xz nodejs python php 2>/dev/null || {
-            # Fallback: retry each missing package on its own, WITH the
-            # error shown (no 2>/dev/null), so a real apt error is visible
-            # instead of a bare "failed".
-            for p in clang curl git tar gzip xz nodejs python php; do
-                case "$p" in
-                    nodejs) b=node ;; python) b=python ;; *) b=$p ;;
-                esac
-                if ! command -v "$b" >/dev/null 2>&1; then
-                    say "Installing $p ..."
-                    apt-get install -y "$p" || pkg install -y "$p" || say "(could not install $p — see the error above)"
-                fi
-            done
+        pkg install -y clang curl git tar gzip xz 2>/dev/null || {
+            apt-get install -y clang curl git tar gzip xz 2>/dev/null || true
             MISSING=""
-            for t in clang curl git tar gzip xz node python php; do
+            for t in clang curl git tar gzip xz; do
                 command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"
             done
             if [ -n "$MISSING" ]; then
-                die "still missing:$MISSING — run 'pkg install nodejs php' and send the error it prints"
+                die "pkg install failed (still missing:$MISSING). Try: pkg install clang curl git tar gzip xz"
             fi
             say "pkg reported an error, but all tools are present — continuing."
         }

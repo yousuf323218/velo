@@ -144,9 +144,19 @@ so Termux (clang only) works.
 (`host_is_arm`), and `vil setup --fix` downloads the ARM64 builds instead:
 Node `linux-arm64`, Python `aarch64-unknown-linux-gnu`, PHP
 `linux-aarch64` — each sha256-checked. On Termux, glibc binaries cannot
-run, so `vil` refuses to download them and tells you to `pkg install
-nodejs python php` instead; Composer (a `.phar`, pure PHP) is still
-downloaded once PHP is present.
+run, so `vil` does not download them at all: it downloads the Termux
+`.deb` packages instead (the runtime plus all its `Depends`, resolved
+from the live Termux package index — 41 packages, ~48 MB for all three
+runtimes) and extracts them into `~/.velo/runtimes/termux/`, with the
+binaries symlinked into `~/.velo/runtimes/bin/`. Nothing is ever installed
+on the system with `pkg install` — the runtimes live inside Velo, and the
+bridge finds their `.so` files through `LD_LIBRARY_PATH`. `vil setup
+--fix` on Termux installs Velo's own runtimes even when a system one
+exists, so the bridge never depends on the system. Composer (a `.phar`,
+pure PHP) is still downloaded once PHP is present. Termux binaries are
+ARM aarch64 ELFs with all `NEEDED` libraries present in the extracted
+tree (verified statically); running them is verified on a real phone,
+not under QEMU, because they need Android's linker and Bionic libc.
 
 Verified on ARM64 under QEMU (cross-compiled compiler + qemu-aarch64,
 binfmt registered, ARM64 Node 24.22.1 / Python 3.12.7 / PHP 8.4.28 all

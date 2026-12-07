@@ -76,11 +76,14 @@ the security checks — pass on ARM64. 32-bit ARM, RISC-V and native Windows
 are not supported yet; macOS is untested.
 
 **Termux note.** Termux runs on Bionic libc, so the downloaded glibc
-Node/Python/PHP binaries cannot run there. The installer therefore installs
-the runtimes from Termux packages instead (`pkg install nodejs python
-php`), and `vil setup --fix` uses those. Composer is downloaded as a
-`.phar` once PHP is present. No glibc binaries are ever downloaded on
-Termux.
+Node/Python/PHP binaries cannot run there. Nothing is installed on the
+system instead: `vil setup --fix` downloads the Termux `.deb` packages
+(the runtime plus all its dependencies, resolved from the live Termux
+package index) and extracts them into `~/.velo/runtimes/termux/` —
+inside Velo. The installer only ever installs build tools
+(`clang curl git tar gzip xz`); it never installs nodejs, python or php
+on the system. Composer is downloaded as a `.phar` once PHP is present.
+No glibc binaries are ever downloaded on Termux.
 
 Manual install, if you prefer:
 
