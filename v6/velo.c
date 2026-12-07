@@ -46,6 +46,9 @@
 #include <stdarg.h>
 #include <unistd.h>
 
+#define VELO_VERSION "0.6.0"
+#define VELO_REPO "https://github.com/yousuf323218/velo.git"
+
 // ---------- code buffers ----------
 // main program goes in `code`, function bodies go in `fcode`.
 // emit() writes to whichever one is current (in_func flag).
@@ -1209,11 +1212,113 @@ static int host_is_arm(void) {
     return strcmp(m, "aarch64") == 0 || strcmp(m, "arm64") == 0;
 }
 
+// Where the Velo source lives: $VELO_HOME, or ~/.velo/src (install.sh clones there).
+static void velo_src_dir(char *out, size_t sz) {
+    const char *e = getenv("VELO_HOME");
+    if (e && e[0]) { snprintf(out, sz, "%s", e); return; }
+    const char *home = getenv("HOME");
+    snprintf(out, sz, "%s/.velo/src", home ? home : "");
+}
+static int git_line(const char *gitargs, char *out, size_t sz) {
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "git %s 2>/dev/null", gitargs);
+    FILE *p = popen(cmd, "r");
+    if (!p) return 0;
+    int ok = 0;
+    if (fgets(out, (int)sz, p)) { out[strcspn(out, "\n")] = '\0'; ok = out[0] != '\0'; }
+    else out[0] = '\0';
+    pclose(p);
+    return ok;
+}
+
+// `velo --version`: version + target + installed commit (if known).
+static void cmd_version(void) {
+    printf("Velo %s (%s)", VELO_VERSION, host_is_arm() ? "ARM64" : "x86-64");
+    char src[1024]; velo_src_dir(src, sizeof(src));
+    char cmd[1400], sha[128] = "";
+    snprintf(cmd, sizeof(cmd), "-C \"%s\" rev-parse --short HEAD", src);
+    if (git_line(cmd, sha, sizeof(sha))) printf(" commit %s", sha);
+    printf("\n");
+}
+
+// `velo update`: pull the latest Velo from GitHub, rebuild velo + vil,
+// install them where `velo` lives, and make sure the runtimes are ready.
+// Same on every OS: Linux (x86-64/ARM64), Termux, macOS.
+static int cmd_update(void) {
+    char src[1024]; velo_src_dir(src, sizeof(src));
+    char cmd[4096];
+    if (system("command -v git >/dev/null 2>&1") != 0) {
+        fprintf(stderr, "Velo update needs git. Install it, then run `velo update` again.\n");
+        return 1;
+    }
+    char gitdir[1200]; snprintf(gitdir, sizeof(gitdir), "%s/.git", src);
+    if (access(gitdir, F_OK) != 0) {
+        printf("Velo source not found at %s - cloning ...\n", src);
+        snprintf(cmd, sizeof(cmd), "git clone --quiet \"%s\" \"%s\"", VELO_REPO, src);
+        if (system(cmd) != 0) { fprintf(stderr, "Velo update failed: could not clone %s (check internet)\n", VELO_REPO); return 1; }
+    }
+    printf("Checking for a new Velo ...\n");
+    snprintf(cmd, sizeof(cmd), "git -C \"%s\" fetch --quiet origin main 2>/dev/null", src);
+    if (system(cmd) != 0) { fprintf(stderr, "Velo update failed: could not reach GitHub (check internet)\n"); return 1; }
+    char local[128] = "", remote[128] = "";
+    snprintf(cmd, sizeof(cmd), "-C \"%s\" rev-parse HEAD", src);
+    git_line(cmd, local, sizeof(local));
+    snprintf(cmd, sizeof(cmd), "-C \"%s\" rev-parse origin/main", src);
+    git_line(cmd, remote, sizeof(remote));
+    if (local[0] && remote[0] && strcmp(local, remote) == 0) {
+        printf("Velo is already the latest (%s).\n", local);
+        return 0;
+    }
+    printf("New Velo found - updating ...\n");
+    snprintf(cmd, sizeof(cmd), "git -C \"%s\" pull --ff-only --quiet origin main", src);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "Velo update failed: the local source at %s has changes that block the update.\n", src);
+        fprintf(stderr, "Fix it with: git -C \"%s\" reset --hard origin/main\n", src);
+        return 1;
+    }
+    // Rebuild velo + vil from the new source (via a temp name, then rename,
+    // so a running velo binary is never overwritten in place).
+    const char *cc = find_cc();
+    snprintf(cmd, sizeof(cmd), "cd \"%s\" && \"%s\" -O2 -o v6/velo.new v6/velo.c && mv v6/velo.new v6/velo && \"%s\" -O2 -o v6/vil.new v6/vil.c && mv v6/vil.new v6/vil && cp v6/vil v6/vpm", src, cc, cc);
+    if (system(cmd) != 0) { fprintf(stderr, "Velo update failed: rebuild failed (need a C compiler: gcc, cc or clang)\n"); return 1; }
+    // Install where `velo` lives (Termux: $PREFIX/bin, elsewhere ~/.local/bin).
+    char bindir[1024] = "";
+    FILE *p = popen("command -v velo 2>/dev/null", "r");
+    if (p) { if (fgets(bindir, sizeof(bindir), p)) { bindir[strcspn(bindir, "\n")] = '\0'; char *s = strrchr(bindir, '/'); if (s) *s = '\0'; } pclose(p); }
+    if (!bindir[0]) {
+        const char *pfx = getenv("PREFIX");
+        const char *home = getenv("HOME");
+        if (pfx && pfx[0]) snprintf(bindir, sizeof(bindir), "%s/bin", pfx);
+        else if (home) snprintf(bindir, sizeof(bindir), "%s/.local/bin", home);
+    }
+    if (bindir[0]) {
+        snprintf(cmd, sizeof(cmd), "cp \"%s/v6/velo\" \"%s/velo.new\" && mv \"%s/velo.new\" \"%s/velo\" && cp \"%s/v6/vil\" \"%s/vil.new\" && mv \"%s/vil.new\" \"%s/vil\" && cp \"%s/v6/vil\" \"%s/vpm.new\" && mv \"%s/vpm.new\" \"%s/vpm\" && chmod +x \"%s/velo\" \"%s/vil\" \"%s/vpm\"", src, bindir, bindir, bindir, src, bindir, bindir, bindir, src, bindir, bindir, bindir, bindir, bindir, bindir);
+        if (system(cmd) != 0) { fprintf(stderr, "Velo update failed: could not install into %s\n", bindir); return 1; }
+        // Make sure the runtimes are ready (fast when they already are).
+        snprintf(cmd, sizeof(cmd), "\"%s/vil\" setup --fix", bindir);
+        if (system(cmd) != 0) printf("Note: runtimes could not be verified - run `vil setup --fix` when you are online.\n");
+    } else {
+        printf("Note: could not find where `velo` is installed - binaries rebuilt in %s/v6/ only.\n", src);
+    }
+    char shortsha[64] = "";
+    snprintf(cmd, sizeof(cmd), "-C \"%s\" rev-parse --short HEAD", src);
+    git_line(cmd, shortsha, sizeof(shortsha));
+    printf("Velo updated to %s (%s).\n", shortsha[0] ? shortsha : "latest", host_is_arm() ? "ARM64" : "x86-64");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         printf("Use: velo <file.velo> [-o <output>] [--show-asm] [--target x86_64|arm64]\n");
+        printf("       velo update            update Velo to the latest version\n");
+        printf("       velo --version         show the installed Velo version\n");
         printf("Example: ./velo hello.velo\n");
         return 1;
+    }
+    if (strcmp(argv[1], "update") == 0) return cmd_update();
+    if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "version") == 0) {
+        cmd_version();
+        return 0;
     }
     const char *src_path = argv[1];
     const char *out_path = NULL;

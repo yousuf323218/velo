@@ -175,6 +175,18 @@ and `halt`/`skip` still emitted raw x86 `jmp`. The bridge also never found
 a `vil`-installed PHP (`php/php` path only — `bin/php` was missing), so
 `php!` failed on fresh machines; it now checks `<runtimes>/bin/<name>` too.
 
+## Updating — `velo update` (added 2026-12-08)
+
+One command updates Velo on every OS: `velo update` (or `vil update`).
+It pulls the latest source from GitHub (`~/.velo/src`, or `$VELO_HOME`),
+rebuilds `velo` and `vil` with the local C compiler (`gcc`/`cc`/`clang`),
+installs them where `velo` lives (Termux: `$PREFIX/bin`, elsewhere
+`~/.local/bin`), and runs `vil setup --fix` so the runtimes are ready.
+If the source is already at the latest commit it just says so. If the
+local source has changes that block the pull, it prints the
+`git reset --hard origin/main` command instead of wiping them.
+`velo --version` shows the installed version and commit.
+
 ## Security — audited 2026-12-07
 
 Fixed and tested with real attacks (see the main README for the full table):

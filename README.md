@@ -68,6 +68,17 @@ velo hello.velo
 ./hello
 ```
 
+**Updating.** When a new Velo comes out, one command updates it on every OS
+— Linux (x86-64 and ARM64), Termux and macOS. It pulls the latest source,
+rebuilds `velo` and `vil`, installs them where `velo` lives, and makes sure
+the runtimes are ready:
+
+```bash
+velo update
+```
+
+`velo --version` shows the installed version and commit.
+
 **ARM64 is supported.** The compiler has two native backends: it emits
 x86-64 assembly on Intel/AMD machines and AArch64 assembly on ARM64
 machines (phones, Raspberry Pi, Apple Silicon). All 22 regression tests —

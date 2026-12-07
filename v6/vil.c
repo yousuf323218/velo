@@ -35,6 +35,7 @@ static void usage(void) {
     printf("  vil run <file>        compile + run\n");
     printf("  vil setup             check bridge runtimes: node+npm, python3+pip, php+composer\n");
     printf("  vil setup --fix       install missing runtimes into ~/.velo/runtimes\n");
+    printf("  vil update            update Velo to the latest version (same as `velo update`)\n");
 }
 static int exists_file(const char *p) { FILE *f = fopen(p, "rb"); if (f) { fclose(f); return 1; } return 0; }
 static int exists_dir(const char *p) { DIR *d = opendir(p); if (d) { closedir(d); return 1; } return 0; }
@@ -1225,6 +1226,14 @@ int main(int argc, char **argv) {
         int fix = argc >= 3 && strcmp(argv[2], "--fix") == 0;
         if (argc >= 3 && !fix) { printf("Use: vil setup [--fix]\n"); return 1; }
         return cmd_setup(fix);
+    }
+    if (strcmp(cmd, "update") == 0) {
+        // Same update as `velo update` - it lives in the compiler.
+        char velo[1024];
+        if (!find_velo(velo, sizeof(velo))) { printf("Velo compiler not found - run `velo update` from the Velo install\n"); return 1; }
+        char c[1400];
+        snprintf(c, sizeof(c), "\"%s\" update", velo);
+        return system(c);
     }
     if (strcmp(cmd, "build") == 0 || strcmp(cmd, "run") == 0) {
         if (argc < 3) { printf("Use: vil %s <file.velo>\n", cmd); return 1; }
