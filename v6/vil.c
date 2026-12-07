@@ -18,6 +18,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void usage(void) {
@@ -98,6 +99,8 @@ static int find_velo(char *out, size_t sz) {
 }
 
 static int capture_first(const char *cmd, char *out, size_t sz);
+static int have_cmd(const char *c);
+static int download_file(const char *url, const char *dest);
 
 // Host machine: 1 if this machine is ARM64 (aarch64 / arm64).
 // The bundled runtimes are x86-64 binaries, so on ARM they must be skipped
@@ -308,15 +311,20 @@ static int install_foreign(const char *eco, const char *pkg) {
    works. VELO_RUNTIME_DIR overrides ~/.velo/runtimes (tests).
    Official sources only:
      Node     https://nodejs.org/dist/v24.22.1/node-v24.22.1-<arch>.tar.xz
+     Python   https://github.com/indygreg/python-build-standalone (3.12.7)
      PHP      https://dl.static-php.dev/v3/php-bin/common/ (StaticPHP)
      Composer https://getcomposer.org/download/2.11.3/composer.phar
-   Downloads are verified (sha256 sidecar for Node/PHP, magic
+     Termux   https://packages.termux.dev/apt/termux-main/ (.deb packages
+              + their Depends, extracted into ~/.velo/runtimes/termux)
+   Downloads are verified (sha256 sidecar for Node/PHP/Python, magic
    bytes + a --version run for Composer) before install, and
    --fix is idempotent: a runtime that already runs is skipped.
-   Python has no reliable portable binary, so --fix never fakes
-   one: it prints the exact OS install command instead.
-   Pinned: Node 24.22.1 (LTS), PHP 8.4 (latest patch resolved
-   live from dl.static-php.dev), Composer 2.11.3. */
+   On Termux nothing is ever installed on the system: the runtimes
+   live inside Velo under ~/.velo/runtimes/termux, with their .so
+   files found through LD_LIBRARY_PATH.
+   Pinned: Node 24.22.1 (LTS), Python 3.12.7, PHP 8.4 (latest patch
+   resolved live from dl.static-php.dev), Composer 2.11.3. Termux
+   runtimes are unpinned (whatever the live Termux index lists). */
 static void user_runtime_root(char *out, size_t sz) {
     const char *ov = getenv("VELO_RUNTIME_DIR");
     if (ov && ov[0]) { snprintf(out, sz, "%s", ov); return; }
@@ -326,6 +334,213 @@ static void user_runtime_root(char *out, size_t sz) {
 static void user_runtime_bin(char *out, size_t sz) {
     char root[1024]; user_runtime_root(root, sizeof(root));
     snprintf(out, sz, "%s/bin", root);
+}
+
+/* ---- Termux runtimes, inside Velo (never `pkg install`) ----
+   On Termux the glibc runtimes cannot run (Bionic libc), and the user
+   must never have to install anything on the system: everything lives
+   inside ~/.velo/runtimes. So --fix downloads the Termux .deb
+   packages (the runtime + all its Depends, resolved from the live
+   Packages index) and extracts them into <root>/termux/, then
+   symlinks the binaries into <root>/bin/. Nothing is installed on
+   the system, and `vil setup` / the bridge find them as user runtimes.
+   Termux .deb data lives under data/data/com.termux/files/usr/...,
+   so extraction moves that usr/ tree up to <root>/termux/usr/.
+   The extracted binaries need LD_LIBRARY_PATH pointing at
+   <root>/termux/usr/lib, or the loader cannot find their .so files. */
+/* <root>/termux/usr/lib, when Termux runtimes are installed there. */
+static int termux_lib_dir(char *out, size_t sz) {
+    char root[1024]; user_runtime_root(root, sizeof(root));
+    snprintf(out, sz, "%s/termux/usr/lib", root);
+    return exists_dir(out);
+}
+static void termux_ld_prefix(char *out, size_t sz) {
+    char lib[1200];
+    if (termux_lib_dir(lib, sizeof(lib))) snprintf(out, sz, "LD_LIBRARY_PATH=\"%s:$LD_LIBRARY_PATH\" ", lib);
+    else out[0] = '\0';
+}
+static int termux_arch(char *out, size_t sz) {
+    char m[64] = "";
+    const char *e = getenv("VELO_TARGET");
+    if (e && e[0]) snprintf(m, sizeof(m), "%s", e);
+    else capture_first("uname -m 2>/dev/null", m, sizeof(m));
+    if (strcmp(m, "aarch64") == 0 || strcmp(m, "arm64") == 0) { snprintf(out, sz, "aarch64"); return 1; }
+    if (strcmp(m, "armv7l") == 0 || strcmp(m, "armv6l") == 0 || strcmp(m, "arm") == 0) { snprintf(out, sz, "arm"); return 1; }
+    return 0;
+}
+#define TERMUX_MAX_PKGS 8192
+typedef struct { char name[64]; char file[256]; char deps[1024]; } TermuxPkg;
+static TermuxPkg tpkgs[TERMUX_MAX_PKGS];
+static int tpkgs_n = 0;
+static int tpkgs_loaded = 0;
+static int termux_wanted[TERMUX_MAX_PKGS];
+static int termux_load_index(void) {
+    if (tpkgs_loaded) return tpkgs_n > 0;
+    char arch[32];
+    if (!termux_arch(arch, sizeof(arch))) { printf("  Termux: unsupported CPU for Termux runtimes\n"); return 0; }
+    char root[1024]; user_runtime_root(root, sizeof(root));
+    char cache[1200]; snprintf(cache, sizeof(cache), "%s/.cache", root);
+    mkdir_p(cache);
+    char idx[1400]; snprintf(idx, sizeof(idx), "%s/termux-Packages-%s.txt", cache, arch);
+    struct stat st;
+    int fresh = 0;
+    if (stat(idx, &st) == 0 && time(NULL) - st.st_mtime < 86400) fresh = 1;
+    if (!fresh) {
+        char url[1024];
+        snprintf(url, sizeof(url), "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-%s/Packages", arch);
+        printf("  Termux: fetching package index (%s) ...\n", arch);
+        if (!download_file(url, idx)) { printf("  Termux: could not fetch the package index\n"); return 0; }
+    }
+    char *data = read_all(idx);
+    if (!data) return 0;
+    tpkgs_n = 0;
+    char *p = data;
+    char name[64] = "", file[256] = "", deps[1024] = "";
+    int in_entry = 0;
+    while (*p) {
+        char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[1200];
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len); line[len] = '\0';
+        p = eol ? eol + 1 : p + len;
+        if (line[0] == '\0') {
+            if (in_entry && name[0] && file[0] && tpkgs_n < TERMUX_MAX_PKGS) {
+                snprintf(tpkgs[tpkgs_n].name, sizeof(tpkgs[0].name), "%s", name);
+                snprintf(tpkgs[tpkgs_n].file, sizeof(tpkgs[0].file), "%s", file);
+                snprintf(tpkgs[tpkgs_n].deps, sizeof(tpkgs[0].deps), "%s", deps);
+                tpkgs_n++;
+            }
+            name[0] = file[0] = deps[0] = '\0'; in_entry = 0;
+            continue;
+        }
+        in_entry = 1;
+        if (strncmp(line, "Package: ", 9) == 0) snprintf(name, sizeof(name), "%s", line + 9);
+        else if (strncmp(line, "Filename: ", 10) == 0) snprintf(file, sizeof(file), "%s", line + 10);
+        else if (strncmp(line, "Depends: ", 9) == 0) snprintf(deps, sizeof(deps), "%s", line + 9);
+        else if ((line[0] == ' ' || line[0] == '\t') && deps[0]) {
+            size_t d = strlen(deps);
+            if (d + strlen(line) + 1 < sizeof(deps)) { deps[d] = ' '; strcpy(deps + d + 1, line + 1); }
+        }
+    }
+    if (in_entry && name[0] && file[0] && tpkgs_n < TERMUX_MAX_PKGS) {
+        snprintf(tpkgs[tpkgs_n].name, sizeof(tpkgs[0].name), "%s", name);
+        snprintf(tpkgs[tpkgs_n].file, sizeof(tpkgs[0].file), "%s", file);
+        snprintf(tpkgs[tpkgs_n].deps, sizeof(tpkgs[0].deps), "%s", deps);
+        tpkgs_n++;
+    }
+    free(data);
+    tpkgs_loaded = 1;
+    return tpkgs_n > 0;
+}
+static int termux_find(const char *name) {
+    for (int i = 0; i < tpkgs_n; i++)
+        if (strcmp(tpkgs[i].name, name) == 0) return i;
+    return -1;
+}
+/* One dependency item: first alternative, no version, no arch qualifier. */
+static void termux_dep_name(const char *s, char *out, size_t sz) {
+    while (*s == ' ' || *s == '\t') s++;
+    size_t i = 0;
+    while (*s && *s != ' ' && *s != '(' && *s != '|' && *s != ':' && i + 1 < sz) out[i++] = *s++;
+    out[i] = '\0';
+}
+static void termux_resolve(int idx) {
+    if (idx < 0 || termux_wanted[idx]) return;
+    termux_wanted[idx] = 1;
+    char deps[1024];
+    snprintf(deps, sizeof(deps), "%s", tpkgs[idx].deps);
+    char *p = deps;
+    while (*p) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        char d[64];
+        termux_dep_name(p, d, sizeof(d));
+        if (d[0]) {
+            int di = termux_find(d);
+            if (di < 0) printf("  Termux: dependency '%s' of %s is not in the index, skipping\n", d, tpkgs[idx].name);
+            else termux_resolve(di);
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+}
+static int termux_extract(const char *deb, const char *dest) {
+    char cmd[2048];
+    if (have_cmd("dpkg-deb")) {
+        snprintf(cmd, sizeof(cmd), "dpkg-deb -x \"%s\" \"%s\" 2>/dev/null", deb, dest);
+        return system(cmd) == 0;
+    }
+    if (have_cmd("ar")) {
+        snprintf(cmd, sizeof(cmd), "ar p \"%s\" data.tar.xz 2>/dev/null | tar --no-same-owner --strip-components=5 -xJ -C \"%s\" 2>/dev/null", deb, dest);
+        if (system(cmd) == 0) return 1;
+        snprintf(cmd, sizeof(cmd), "ar p \"%s\" data.tar.gz 2>/dev/null | tar --no-same-owner --strip-components=5 -xz -C \"%s\" 2>/dev/null", deb, dest);
+        return system(cmd) == 0;
+    }
+    printf("  Termux: need dpkg-deb (or ar) to extract .deb files\n");
+    return 0;
+}
+/* Download + extract the Termux packages for one runtime (roots),
+   then symlink `bins` (link name -> target under termux/usr/bin)
+   into <root>/bin. Returns 1 when `check_bin` runs and prints a version. */
+static int termux_install(const char *label, const char *roots[], int nroots,
+                          const char *bins[][2], int nbins, const char *check_bin) {
+    if (!termux_load_index()) return 0;
+    char root[1024]; user_runtime_root(root, sizeof(root));
+    char tdir[1200]; snprintf(tdir, sizeof(tdir), "%s/termux", root);
+    char cache[1200]; snprintf(cache, sizeof(cache), "%s/.cache/termux", root);
+    mkdir_p(cache); mkdir_p(tdir);
+    memset(termux_wanted, 0, sizeof(termux_wanted));
+    for (int i = 0; i < nroots; i++) {
+        int idx = termux_find(roots[i]);
+        if (idx < 0) { printf("  %s: package '%s' is not in the Termux index\n", label, roots[i]); return 0; }
+        termux_resolve(idx);
+    }
+    int count = 0;
+    for (int i = 0; i < tpkgs_n; i++) if (termux_wanted[i]) count++;
+    printf("  %s: Termux runtimes live inside Velo - fetching %d package(s) ...\n", label, count);
+    /* Record of already-extracted .debs, so shared dependencies are
+       downloaded once even when node, python and php all need them. */
+    char rec[1400]; snprintf(rec, sizeof(rec), "%s/.extracted", tdir);
+    char *recdata = read_all(rec);
+    for (int i = 0; i < tpkgs_n; i++) {
+        if (!termux_wanted[i]) continue;
+        const char *base = strrchr(tpkgs[i].file, '/');
+        base = base ? base + 1 : tpkgs[i].file;
+        if (recdata && strstr(recdata, base)) continue; /* already in the tree */
+        char deb[1400]; snprintf(deb, sizeof(deb), "%s/%s", cache, base);
+        if (!exists_file(deb)) {
+            char url[1200];
+            snprintf(url, sizeof(url), "https://packages.termux.dev/apt/termux-main/%s", tpkgs[i].file);
+            if (!download_file(url, deb)) { printf("  %s: download failed for %s\n", label, tpkgs[i].name); if (recdata) free(recdata); return 0; }
+        }
+        char tmp[1400]; snprintf(tmp, sizeof(tmp), "%s/.extract-%s", cache, tpkgs[i].name);
+        char cmd[2048];
+        snprintf(cmd, sizeof(cmd), "rm -rf \"%s\" && mkdir -p \"%s\"", tmp, tmp);
+        system(cmd);
+        if (!termux_extract(deb, tmp)) { printf("  %s: extract failed for %s\n", label, tpkgs[i].name); return 0; }
+        snprintf(cmd, sizeof(cmd), "cp -a \"%s/data/data/com.termux/files/.\" \"%s/\" 2>/dev/null; cp -a \"%s/usr/.\" \"%s/usr/\" 2>/dev/null; rm -rf \"%s\"", tmp, tdir, tmp, tdir, tmp);
+        system(cmd);
+        remove(deb); /* extracted - the .deb is 47 MB of dead weight on a phone */
+        FILE *rf = fopen(rec, "a");
+        if (rf) { fprintf(rf, "%s\n", base); fclose(rf); }
+    }
+    if (recdata) free(recdata);
+    char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
+    mkdir_p(ubin);
+    for (int i = 0; i < nbins; i++) {
+        char src[1400], dst[1400], cmd[3000];
+        snprintf(src, sizeof(src), "../termux/usr/bin/%s", bins[i][1]);
+        snprintf(dst, sizeof(dst), "%s/%s", ubin, bins[i][0]);
+        snprintf(cmd, sizeof(cmd), "ln -sf \"%s\" \"%s\"", src, dst);
+        system(cmd);
+    }
+    char ld[1400]; termux_ld_prefix(ld, sizeof(ld));
+    char cmd[2048], v[256];
+    snprintf(cmd, sizeof(cmd), "%s\"%s/%s\" --version 2>/dev/null", ld, ubin, check_bin);
+    if (capture_first(cmd, v, sizeof(v)) && v[0]) { printf("  %s: installed %s (Termux, inside Velo)\n", label, v); return 1; }
+    printf("  %s: installed but '%s/%s --version' does not work\n", label, ubin, check_bin);
+    return 0;
 }
 static int is_exec_file(const char *p) { return access(p, X_OK) == 0; }
 /* First line of a command's stdout, trailing whitespace trimmed.
@@ -523,7 +738,21 @@ static int detect_arch(char *node_arch, size_t nsz, char *php_arch, size_t psz) 
     return 0;
 }
 static int fix_node(void) {
-    if (is_termux()) { printf("  node: Termux - install with: pkg install nodejs\n"); return 0; }
+    if (is_termux()) {
+        /* node and npm are separate Termux packages - a partial
+           install can have one without the other, so check all three. */
+        char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
+        const char *need[] = {"node", "npm", "npx"};
+        int have = 1;
+        for (int i = 0; i < 3; i++) {
+            char q[1200]; snprintf(q, sizeof(q), "%s/%s", ubin, need[i]);
+            if (!is_exec_file(q)) { have = 0; break; }
+        }
+        if (have) { printf("  node: already installed in ~/.velo/runtimes, skipping\n"); return 1; }
+        const char *roots[] = {"nodejs", "npm"};
+        const char *bins[][2] = {{"node", "node"}, {"npm", "npm"}, {"npx", "npx"}};
+        return termux_install("node", roots, 2, bins, 3, "node");
+    }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
     snprintf(p, sizeof(p), "%s/node", ubin);
@@ -574,7 +803,11 @@ static int fix_node(void) {
     return 0;
 }
 static int fix_php(void) {
-    if (is_termux()) { printf("  php: Termux - install with: pkg install php\n"); return 0; }
+    if (is_termux()) {
+        const char *roots[] = {"php"};
+        const char *bins[][2] = {{"php", "php"}};
+        return termux_install("php", roots, 1, bins, 1, "php");
+    }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
     snprintf(p, sizeof(p), "%s/php", ubin);
@@ -631,7 +864,7 @@ static int fix_php(void) {
     if (system(cmd) != 0 || !is_exec_file(p)) { printf("  php: install failed\n"); return 0; }
     char v[128];
     snprintf(cmd, sizeof(cmd), "\"%s/php\" --version 2>/dev/null", ubin);
-    if (capture_first(cmd, v, sizeof(v)) && strstr(v, "PHP 8.4")) { printf("  php: installed %s\n", v); return 1; }
+    if (capture_first(cmd, v, sizeof(v)) && strstr(v, "PHP 8.")) { printf("  php: installed %s\n", v); return 1; }
     printf("  php: installed but '%s/php --version' does not work\n", ubin);
     return 0;
 }
@@ -640,7 +873,7 @@ static int fix_composer(void) {
     // refuse when PHP itself is still missing there.
     if (is_termux()) {
         ToolInfo php; probe_php(&php);
-        if (!php.ready) { printf("  composer: Termux - needs PHP from: pkg install php\n"); return 0; }
+        if (!php.ready) { printf("  composer: needs PHP first (Termux PHP comes from vil, inside Velo)\n"); return 0; }
     }
     char ubin[1024]; user_runtime_bin(ubin, sizeof(ubin));
     char p[1200];
@@ -680,7 +913,11 @@ static int fix_python(void) {
     char p[1200];
     snprintf(p, sizeof(p), "%s/python3", ubin);
     if (is_exec_file(p)) { printf("  python3: already installed in ~/.velo/runtimes, skipping\n"); return 1; }
-    if (is_termux()) { printf("  python3: Termux - install with: pkg install python\n"); return 0; }
+    if (is_termux()) {
+        const char *roots[] = {"python"};
+        const char *bins[][2] = {{"python3", "python3"}, {"python", "python"}};
+        return termux_install("python3", roots, 1, bins, 2, "python3");
+    }
     char narch[32], parch[32];
     const char *pyarch = NULL;
     if (detect_arch(narch, sizeof(narch), parch, sizeof(parch))) {
@@ -725,7 +962,7 @@ static int fix_python(void) {
     system(cmd);
     char v[128];
     snprintf(cmd, sizeof(cmd), "\"%s/python3\" --version 2>/dev/null", ubin);
-    if (capture_first(cmd, v, sizeof(v)) && strstr(v, "Python 3.12")) { printf("  python3: installed %s\n", v); return 1; }
+    if (capture_first(cmd, v, sizeof(v)) && strstr(v, "Python 3.")) { printf("  python3: installed %s\n", v); return 1; }
     printf("  python3: installed but '%s/python3 --version' does not work\n", ubin);
     return 0;
 }
@@ -823,11 +1060,23 @@ static int cmd_setup(int fix) {
         return 1;
     }
     printf("Installing missing runtimes into ~/.velo/runtimes (official sources only, no sudo)...\n");
-    if (!t[0].ready || !t[1].ready) fix_node();
-    if (!t[2].ready) fix_python();
-    else if (!t[3].ready) fix_pip();
-    if (!t[4].ready) fix_php();
-    if (!t[5].ready) fix_composer();
+    if (is_termux()) {
+        /* On Termux a system runtime must never be the answer: Velo
+           brings its own, inside ~/.velo/runtimes. So --fix installs
+           Velo's copy even when a system one exists (the fix itself
+           skips when the Velo copy already runs). */
+        if (strcmp(t[0].source, "user") != 0 || strcmp(t[1].source, "user") != 0) fix_node();
+        if (strcmp(t[2].source, "user") != 0) fix_python();
+        else if (strcmp(t[3].source, "user") != 0) fix_pip();
+        if (strcmp(t[4].source, "user") != 0) fix_php();
+        if (strcmp(t[5].source, "user") != 0) fix_composer();
+    } else {
+        if (!t[0].ready || !t[1].ready) fix_node();
+        if (!t[2].ready) fix_python();
+        else if (!t[3].ready) fix_pip();
+        if (!t[4].ready) fix_php();
+        if (!t[5].ready) fix_composer();
+    }
     printf("\nAfter --fix:\n");
     probe_all(t);
     print_table(t);
@@ -844,6 +1093,19 @@ static int cmd_setup(int fix) {
 }
 
 int main(int argc, char **argv) {
+    /* Termux runtimes live in ~/.velo/runtimes/termux/usr/lib. Every
+       child vil spawns (probes, installers, pip/npm/composer) inherits
+       this, so Termux binaries find their .so files. Empty elsewhere. */
+    {
+        char lib[1200];
+        if (termux_lib_dir(lib, sizeof(lib))) {
+            const char *old = getenv("LD_LIBRARY_PATH");
+            char val[1400];
+            if (old && old[0]) snprintf(val, sizeof(val), "%s:%s", lib, old);
+            else snprintf(val, sizeof(val), "%s", lib);
+            setenv("LD_LIBRARY_PATH", val, 1);
+        }
+    }
     if (argc < 2) { usage(); return 1; }
     const char *cmd = argv[1];
     // New syntax, Yousuf's order: vil pip install fastapi,

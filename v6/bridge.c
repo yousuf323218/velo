@@ -24,6 +24,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -97,6 +98,23 @@ static const char *find_user_runtime(const char *name) {
     return NULL;
 }
 
+/* Termux runtimes live in <root>/termux/usr/lib (installed by
+   `vil setup --fix`, inside Velo - never `pkg install`). When they
+   exist, the runtime binaries need LD_LIBRARY_PATH set, or the loader
+   cannot find their .so files. Only runtime invocations get it. */
+static void termux_ld_prefix(char *out, size_t sz) {
+    const char *ov = getenv("VELO_RUNTIME_DIR");
+    const char *home = getenv("HOME");
+    char lib[1200];
+    if (ov && ov[0]) snprintf(lib, sizeof(lib), "%s/termux/usr/lib", ov);
+    else if (home) snprintf(lib, sizeof(lib), "%s/.velo/runtimes/termux/usr/lib", home);
+    else { out[0] = '\0'; return; }
+    struct stat st;
+    if (stat(lib, &st) == 0 && S_ISDIR(st.st_mode))
+        snprintf(out, sz, "LD_LIBRARY_PATH=\"%s:$LD_LIBRARY_PATH\" ", lib);
+    else out[0] = '\0';
+}
+
 static char *run_code(const char *code, const char *ext, const char *runner) {
     // Resolve the bundled runtime first, then ~/.velo/runtimes
     // (vil setup --fix), then the system runtime by name.
@@ -121,16 +139,17 @@ static char *run_code(const char *code, const char *ext, const char *runner) {
     fputs(code, f);
     fclose(f);
     char cmd[1024];
+    char ld[1400]; termux_ld_prefix(ld, sizeof(ld));
     // Tell the other runtime where vpm put its packages, so a plain
     // require('lodash') / import colorama finds ./vendor/npm and
     // ./vendor/pip. If the folder does not exist, the env var is
     // harmless - the runtime just also looks in its normal places.
     if (strcmp(runner, "node") == 0)
-        snprintf(cmd, sizeof(cmd), "NODE_PATH=./vendor/npm/node_modules \"%s\" %s 2>&1", rt, path);
+        snprintf(cmd, sizeof(cmd), "%sNODE_PATH=./vendor/npm/node_modules \"%s\" %s 2>&1", ld, rt, path);
     else if (strcmp(runner, "python3") == 0)
-        snprintf(cmd, sizeof(cmd), "PYTHONPATH=./vendor/pip \"%s\" %s 2>&1", rt, path);
+        snprintf(cmd, sizeof(cmd), "%sPYTHONPATH=./vendor/pip \"%s\" %s 2>&1", ld, rt, path);
     else
-        snprintf(cmd, sizeof(cmd), "\"%s\" %s 2>&1", rt, path);
+        snprintf(cmd, sizeof(cmd), "%s\"%s\" %s 2>&1", ld, rt, path);
     FILE *p = popen(cmd, "r");
     if (!p) return strdup("");
     char *out = malloc(8192);
