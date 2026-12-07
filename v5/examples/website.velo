@@ -1,0 +1,12 @@
+velo
+show "Making website..."
+save_text! "server.js", "const express = require('express'); const app = express();" -> ok
+append_text! "server.js", " app.get('/', (req, res) => { res.send('<h1>Velo Site</h1><p>Hello from Velo + Express</p>'); });" -> ok
+append_text! "server.js", " app.get('/api/hello', (req, res) => { res.json({msg: 'Hello from Velo'}); });" -> ok
+append_text! "server.js", " app.listen(3000);" -> ok
+show "Server file written"
+cmd! "NODE_PATH=./vendor/npm/node_modules nohup node server.js > server.log 2>&1 & echo started" -> s
+show s
+show "Site: http://localhost:3000"
+show "API: http://localhost:3000/api/hello"
+stop

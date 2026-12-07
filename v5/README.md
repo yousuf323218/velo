@@ -109,6 +109,38 @@ psr-log-ok
 - `runtimes/` — bundled Node 24, Python 3.12, PHP 8.4 + Composer (~406MB)
 - `examples/bridge_test.velo`, `examples/php_test.velo`, `examples/universal.velo`, `examples/proof.velo`
 
+## Website — হ্যাঁ, সাইট বানানো যায় (2026-12-07, টেস্ট করা)
+
+Velo-র নিজের এখনো native HTTP server নেই — সেটাই সবচেয়ে বড় বাকি
+জিনিস। কিন্তু bridge দিয়ে **আজই** সাইট বানানো যায়: `examples/website.velo`
+Express (npm) দিয়ে সাইট বানায় — Velo প্রোগ্রামটাই `server.js` লেখে,
+background-এ চালায়, আর সাইট চলে:
+
+```
+vil npm install express
+vil run examples/website.velo
+```
+
+টেস্ট করা আউটপুট:
+
+```
+Making website...
+Server file written
+started
+Site: http://localhost:3000
+```
+
+```
+$ curl http://localhost:3000/
+<h1>Velo Site</h1><p>Hello from Velo + Express</p>
+$ curl http://localhost:3000/api/hello
+{"msg":"Hello from Velo"}
+```
+
+FastAPI (pip) দিয়েও একইভাবে হয় — `vil pip install fastapi`। সত্যিটা:
+সাইটটা আসলে Express/Node চালায়, Velo bridge দিয়ে ডাকে। Velo-র নিজের
+native `serve!` builtin এখনো বাকি — সেটা বানালে আর Express লাগবে না।
+
 ## Regression (v5, 2026-12-07)
 
 hello, funcs (8/15/42), fact (120/1), lists (10/40/99/4/179), stdlib_test, builtins_test, bridge_test, php_test, shop_bill (310, bill.txt-এ 310), notes_app (HelloVelo, len 9), dice_game — সব পাস। `vil setup` — bundled থাকলে 6টাই ready, exit 0; PATH খালি + bundle লুকালে 6টাই missing, exit 1; `--fix` temp prefix-এ Node 24.22.1 + PHP 8.4.28 + Composer 2.11.3 install করে (sha256 যাচাইসহ), Python-এর জন্য apt কমান্ড দেয়; bridge user runtime দিয়েও চলে (node/php/python path প্রমাণিত)।
