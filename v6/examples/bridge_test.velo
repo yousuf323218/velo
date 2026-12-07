@@ -1,0 +1,10 @@
+velo
+js! "process.stdout.write('Hello from JS')" -> j1
+show j1
+py! "print('Hello from Python', end='')" -> p1
+show p1
+py! "import json; print(json.dumps({'a': 1, 'b': 2}), end='')" -> p2
+show p2
+cmd! "echo VeloBridge" -> c1
+show c1
+stop

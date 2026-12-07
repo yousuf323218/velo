@@ -1,0 +1,13 @@
+~~ Velo standard library: web
+~~ use it with: bring web
+~~ native web server + fetch, no Express, no Node needed
+
+work serve_page port file >>>
+  serve! port, file -> code
+  give code
+<<<
+
+work fetch_page url >>>
+  fetch! url -> page
+  give page
+<<<

@@ -1,0 +1,8 @@
+velo
+php! "echo 'Hello from PHP';" -> h1
+show h1
+php! "echo 6 * 7;" -> h2
+show h2
+php! "$a = [1, 2, 3]; echo array_sum($a);" -> h3
+show h3
+stop

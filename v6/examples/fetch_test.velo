@@ -1,0 +1,4 @@
+velo
+fetch! "https://example.com" -> page
+show page
+stop

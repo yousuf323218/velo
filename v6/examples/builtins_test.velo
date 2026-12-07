@@ -1,0 +1,17 @@
+velo
+~~ v4 builtins test
+show text_len! "Yousuf"
+show roll! 6
+show now!
+"Hello Velo" -> msg
+save_text! "hello.txt", msg -> ok1
+show ok1
+save_num! "num.txt", 42 -> ok2
+show ok2
+load_text! "hello.txt" -> back
+show back
+load_num! "num.txt" -> n2
+show n2
+append_text! "hello.txt", " again" -> ok3
+show ok3
+stop

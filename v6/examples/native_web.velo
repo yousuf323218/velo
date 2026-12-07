@@ -1,0 +1,5 @@
+velo
+save_text! "index.html", "<h1>Velo Native Web</h1><p>Served by Velo itself, no Express, no Node</p>" -> ok
+show "Serving on http://localhost:8080"
+serve! 8080, "index.html"
+stop

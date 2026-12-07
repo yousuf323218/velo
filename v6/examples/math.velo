@@ -1,0 +1,17 @@
+velo
+~~ math, variables, while-style spin
+5 -> a
+3 -> b
+a + b -> total
+show total
+a * b -> product
+show product
+
+0 -> sum
+1 -> j
+spin j <= 10 >>>
+  j + sum -> sum
+  j + 1 -> j
+<<<
+show sum
+stop

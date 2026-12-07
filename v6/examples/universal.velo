@@ -1,0 +1,19 @@
+velo
+show "--- npm lodash ---"
+js! "const _ = require('lodash'); process.stdout.write(_.join(['Velo', 'is', 'fast'], '-'))" -> j1
+show j1
+js! "const _ = require('lodash'); process.stdout.write(JSON.stringify(_.chunk([1, 2, 3, 4], 2)))" -> j2
+show j2
+show "--- pip colorama ---"
+py! "import colorama; print('colorama ' + colorama.__version__, end='')" -> p1
+show p1
+py! "import requests; print(requests.get('https://example.com', timeout=10).status_code, end='')" -> p2
+show p2
+show "--- composer psr/log ---"
+php! "require 'vendor/php/vendor/autoload.php'; echo class_exists('Psr\\Log\\NullLogger') ? 'psr-log-ok' : 'psr-log-missing';" -> h1
+show h1
+php! "echo 6 * 7;" -> h2
+show h2
+show "--- Velo native ---"
+show 2 + 3
+stop

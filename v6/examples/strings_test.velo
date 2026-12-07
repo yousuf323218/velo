@@ -1,0 +1,5 @@
+velo
+show upper! "velo is fast"
+show lower! "VELO IS FAST"
+show upper! "hello123"
+stop

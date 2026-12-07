@@ -1,0 +1,8 @@
+velo
+show exists! "hello.velo"
+show exists! "nope.txt"
+show "sleeping 2..."
+sleep! 2 -> s
+show s
+show "awake"
+stop

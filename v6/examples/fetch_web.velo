@@ -1,0 +1,5 @@
+velo
+bring web
+fetch_page! "https://example.com" -> page
+show page
+stop

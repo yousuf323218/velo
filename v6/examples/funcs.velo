@@ -1,0 +1,21 @@
+velo
+~~ functions: work defines, name! calls, give returns
+work jog a b >>>
+  give a + b
+<<<
+
+work gun a b >>>
+  give a * b
+<<<
+
+work double n >>>
+  give jog! n, n
+<<<
+
+jog! 5, 3 -> total
+show total
+gun! 5, 3 -> product
+show product
+double! 21 -> twice
+show twice
+stop

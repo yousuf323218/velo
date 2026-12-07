@@ -1,0 +1,26 @@
+velo
+bring math
+bring shop
+bring grades
+bring dice
+show pow! 2, 10
+0 - 7 -> neg7
+show abs! neg7
+show max! 5, 9
+show min! 5, 9
+show fact! 5
+show gcd! 12, 18
+show is_even! 10
+show square! 9
+show cube! 3
+show bill_total! 100, 3
+show discount! 1000, 10
+show tax_total! 1000, 15
+show change_due! 500, 320
+show grade_point! 85
+show grade_point! 65
+show grade_point! 35
+show pass_fail! 35
+show roll_dice!
+show coin_flip!
+stop
