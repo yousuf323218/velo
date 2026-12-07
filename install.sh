@@ -67,8 +67,23 @@ if [ "${VELO_SKIP_DEPS:-0}" != "1" ]; then
         # Termux runs on Bionic libc, so the glibc Node/Python/PHP
         # binaries that `vil setup --fix` downloads cannot run there.
         # Install the runtimes from Termux packages instead.
-        pkg install -y clang curl git tar gzip xz nodejs python php 2>/dev/null \
-            || die "pkg install failed. Try: pkg install clang curl git tar gzip xz nodejs python php"
+        # NOTE: `pkg install` also runs an apt update, and a broken
+        # third-party repo (404 on update) fails the whole command even
+        # when every package installed fine. So on failure, check what
+        # is actually present instead of dying outright.
+        pkg install -y clang curl git tar gzip xz nodejs python php 2>/dev/null || {
+            # Fallback: install straight with apt, skipping pkg's update
+            # step (a broken third-party repo cannot fail this one).
+            apt-get install -y clang curl git tar gzip xz nodejs python php 2>/dev/null || true
+            MISSING=""
+            for t in clang curl git tar gzip xz node python php; do
+                command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"
+            done
+            if [ -n "$MISSING" ]; then
+                die "pkg install failed (still missing:$MISSING). Try: pkg install clang curl git tar gzip xz nodejs python php"
+            fi
+            say "pkg reported an error, but all tools are present — continuing."
+        }
         CC=clang
     elif [ "$OS" = "Darwin" ]; then
         if ! command -v cc >/dev/null 2>&1; then
