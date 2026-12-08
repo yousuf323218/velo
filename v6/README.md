@@ -154,7 +154,15 @@ New features that come with the interpreter (the compiled mode does not
 have them yet — they are interpreter-only for now):
 
 - **Floats** — `3.5 + 2.5` is `6`, `10.0 / 4` is `2.5`; `sqrt!`, `sin!`,
-  `cos!`, `log!`, `floor!`, `ceil!`, `abs!`, `pow!`
+  `cos!`, `log!`, `exp!`, `floor!`, `ceil!`, `abs!`, `pow!`
+- **AI proof: XOR neural net** — `examples/xor_net.velo` trains a small
+  neural network in pure Velo (2 inputs, 2 hidden neurons, 1 output,
+  sigmoid + backprop, 3000 rounds). It learns XOR from random weights:
+  before training every answer is near 0.5; after training `0 xor 0`
+  is about 0.05, `0 xor 1` and `1 xor 0` about 0.95, `1 xor 1` about
+  0.05, with final loss near 0.002. Run it with `velo xor_net.velo`.
+  Large models still need the bridge (`vil pip install torch` + `py!`);
+  this proves small training works in pure Velo.
 - **Dicts** — `{"name": "Yousuf", "age": 20} -> person`, `person["name"]`,
   `keys!`, `values!`, `has_key!`
 - **Text** — `split!`, `join!`, `replace!`, `find!`, `trim!`, `slice!`;

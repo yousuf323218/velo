@@ -1,0 +1,161 @@
+velo
+~~ XOR neural network - pure Velo, no Python, no torch
+~~ 2 inputs, 2 hidden neurons, 1 output - sigmoid + backprop
+~~ run it: velo xor_net.velo
+~~ this is the proof that Velo can train a small AI model by itself
+
+work sigmoid x >>>
+  0 - x -> nx
+  exp! nx -> e
+  1.0 + e -> d
+  1.0 / d -> s
+  give s
+<<<
+
+work randw >>>
+  roll! 100 -> r
+  r - 50 -> rr
+  rr / 100.0 -> w
+  give w
+<<<
+
+work forward x1 x2 >>>
+  x1 * w1 -> t1
+  x2 * w3 -> t2
+  t1 + t2 -> t3
+  t3 + c1 -> s1
+  sigmoid! s1 -> h1
+  x1 * w2 -> t4
+  x2 * w4 -> t5
+  t4 + t5 -> t6
+  t6 + c2 -> s2
+  sigmoid! s2 -> h2
+  h1 * w5 -> t7
+  h2 * w6 -> t8
+  t7 + t8 -> t9
+  t9 + c3 -> s3
+  sigmoid! s3 -> o
+  give o
+<<<
+
+randw! -> w1
+randw! -> w2
+randw! -> w3
+randw! -> w4
+randw! -> w5
+randw! -> w6
+randw! -> c1
+randw! -> c2
+randw! -> c3
+0.5 -> lr
+0.0 -> total
+~~ hidden outputs must exist first, so forward can write them back
+0.0 -> h1
+0.0 -> h2
+
+show "XOR neural net - pure Velo"
+show "Before training:"
+forward! 0.0, 0.0 -> o
+show "0 xor 0 ="
+show o
+forward! 0.0, 1.0 -> o
+show "0 xor 1 ="
+show o
+forward! 1.0, 0.0 -> o
+show "1 xor 0 ="
+show o
+forward! 1.0, 1.0 -> o
+show "1 xor 1 ="
+show o
+
+spin e 1 to 3000 >>>
+  spin s 0 to 3 >>>
+    when s == 0 >>>
+      0.0 -> x1
+      0.0 -> x2
+      0.0 -> t
+    <<<
+    when s == 1 >>>
+      0.0 -> x1
+      1.0 -> x2
+      1.0 -> t
+    <<<
+    when s == 2 >>>
+      1.0 -> x1
+      0.0 -> x2
+      1.0 -> t
+    <<<
+    when s == 3 >>>
+      1.0 -> x1
+      1.0 -> x2
+      0.0 -> t
+    <<<
+    forward! x1, x2 -> o
+    t - o -> err
+    err * err -> sq
+    total + sq -> total
+    1.0 - o -> omo
+    o * omo -> od
+    err * od -> do
+    do * w5 -> d1
+    1.0 - h1 -> h1m
+    h1 * h1m -> h1d
+    d1 * h1d -> dh1
+    do * w6 -> d2
+    1.0 - h2 -> h2m
+    h2 * h2m -> h2d
+    d2 * h2d -> dh2
+    lr * do -> ldo
+    ldo * h1 -> dw5
+    w5 + dw5 -> w5
+    ldo * h2 -> dw6
+    w6 + dw6 -> w6
+    c3 + ldo -> c3
+    lr * dh1 -> ldh1
+    ldh1 * x1 -> dw1
+    w1 + dw1 -> w1
+    ldh1 * x2 -> dw3
+    w3 + dw3 -> w3
+    c1 + ldh1 -> c1
+    lr * dh2 -> ldh2
+    ldh2 * x1 -> dw2
+    w2 + dw2 -> w2
+    ldh2 * x2 -> dw4
+    w4 + dw4 -> w4
+    c2 + ldh2 -> c2
+  <<<
+<<<
+
+show "After 3000 rounds of training:"
+0.0 -> total
+0.0 -> t
+forward! 0.0, 0.0 -> o
+show "0 xor 0 ="
+show o
+t - o -> err
+err * err -> sq
+total + sq -> total
+1.0 -> t
+forward! 0.0, 1.0 -> o
+show "0 xor 1 ="
+show o
+t - o -> err
+err * err -> sq
+total + sq -> total
+forward! 1.0, 0.0 -> o
+show "1 xor 0 ="
+show o
+t - o -> err
+err * err -> sq
+total + sq -> total
+0.0 -> t
+forward! 1.0, 1.0 -> o
+show "1 xor 1 ="
+show o
+t - o -> err
+err * err -> sq
+total + sq -> total
+total / 4.0 -> loss
+show "Final loss ="
+show loss
+stop

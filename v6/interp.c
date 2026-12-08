@@ -1381,6 +1381,7 @@ static Val *call_builtin(const char *name, Val **args, int nargs, Scope *scope) 
     if (strcmp(name, "sin") == 0) { NEEDARGS(1); return val_float(sin(val_as_float(args[0]))); }
     if (strcmp(name, "cos") == 0) { NEEDARGS(1); return val_float(cos(val_as_float(args[0]))); }
     if (strcmp(name, "log") == 0) { NEEDARGS(1); return val_float(log(val_as_float(args[0]))); }
+    if (strcmp(name, "exp") == 0) { NEEDARGS(1); return val_float(exp(val_as_float(args[0]))); }
     if (strcmp(name, "floor") == 0) { NEEDARGS(1); return val_num((long long)floor(val_as_float(args[0]))); }
     if (strcmp(name, "ceil") == 0) { NEEDARGS(1); return val_num((long long)ceil(val_as_float(args[0]))); }
     // --- new: time / system / types ---

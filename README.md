@@ -212,7 +212,7 @@ as text.
 - **Two modes** — instant interpreter (`velo file.velo`, default, like
   Python) and native compiler (`velo build`, like C), plus a REPL
 - **Numbers** — integers and floats (`3.5 + 2.5`), `sqrt!`, `sin!`, `cos!`,
-  `log!`, `floor!`, `ceil!`, `abs!`, `pow!`
+  `log!`, `exp!`, `floor!`, `ceil!`, `abs!`, `pow!`
 - **Text** — `split!`, `join!`, `replace!`, `find!`, `trim!`, `slice!`,
   `upper!`, `lower!`, `text_len!`, text + text joins text
 - **Lists and dicts** — lists of any values, `push!`, `pop!`, `sort!`,
