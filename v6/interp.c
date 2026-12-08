@@ -188,7 +188,7 @@ typedef enum {
     T_ARROW, T_BANG, T_COMMA, T_LBRACK, T_RBRACK, T_LBRACE, T_RBRACE, T_COLON,
     T_OP, T_BIN, T_BOUT
 } TokType;
-typedef struct { TokType type; char text[256]; long long num; double flt; int line; } Token;
+typedef struct { TokType type; char text[1024]; long long num; double flt; int line; } Token;
 static Token *toks = NULL;
 static int ntoks = 0, tpos = 0, tokcap = 0;
 static int lex_line = 1;
@@ -211,7 +211,7 @@ static int lex_all(const char *src) {
         if (p[0] == '~' && p[1] == '~') { while (*p && *p != '\n') p++; continue; }
         if (*p == '"') {
             p++;
-            char buf[512]; int n = 0;
+            char buf[1024]; int n = 0;
             while (*p && *p != '"') {
                 if (*p == '\\' && p[1]) {
                     p++;
@@ -220,7 +220,7 @@ static int lex_all(const char *src) {
                     else buf[n++] = *p;
                     p++;
                 } else buf[n++] = *p++;
-                if (n >= 500) break;
+                if (n >= 1000) break;
             }
             if (*p != '"') return 0; // unterminated string: incomplete
             p++;
