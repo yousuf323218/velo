@@ -1115,6 +1115,17 @@ int main(int argc, char **argv) {
         (strcmp(cmd, "pip") == 0 || strcmp(cmd, "npm") == 0 ||
          strcmp(cmd, "php") == 0 || strcmp(cmd, "composer") == 0)) {
         const char *eco = strcmp(cmd, "composer") == 0 ? "php" : cmd;
+        // A leading flag like -g used to be silently taken as the package
+        // name (so `vil npm install -g @opencode/cli` tried to install a
+        // package called "-g" and dropped the real one). Refuse clearly.
+        if (argv[3][0] == '-') {
+            printf("vil: '%s' looks like a flag, not a package name.\n", argv[3]);
+            printf("vil has no -g: packages install into this project (./vendor/).\n");
+            printf("Use: vil %s install <pkg>\n", cmd);
+            if (strcmp(eco, "npm") == 0)
+                printf("Then run it from: ./vendor/npm/node_modules/.bin/<bin>\n");
+            return 1;
+        }
         return install_foreign(eco, argv[3]);
     }
 
