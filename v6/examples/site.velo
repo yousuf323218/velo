@@ -1,0 +1,23 @@
+velo
+~~ Velo builds its own website, then serves it with the native serve!
+~~ Run it with: velo site.velo   (then open http://localhost:8080)
+~~ The page is written in small pieces because one string holds ~500 chars.
+save_text! "index.html", "<!doctype html>\n<html lang='en'>\n<head>\n<meta charset='utf-8'>\n<meta name='viewport' content='width=device-width, initial-scale=1'>\n<title>Velo — a programming language of your own</title>\n<style>\n" -> ok
+append_text! "index.html", "*{box-sizing:border-box;margin:0;padding:0}\nbody{background:#0b1020;color:#e8ecf8;font-family:system-ui,sans-serif;line-height:1.6}\n.wrap{max-width:900px;margin:0 auto;padding:24px}\n.hero{padding:64px 0 32px;text-align:center}\n" -> ok
+append_text! "index.html", ".hero h1{font-size:64px;background:linear-gradient(90deg,#7c5cff,#00d4ff);-webkit-background-clip:text;background-clip:text;color:transparent}\n.hero p{font-size:20px;color:#9fb0d0;margin:16px 0}\n" -> ok
+append_text! "index.html", ".cmd{background:#131a30;border:1px solid #2a3555;border-radius:12px;padding:16px;font-family:monospace;overflow-x:auto}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:32px 0}\n" -> ok
+append_text! "index.html", ".card{background:#131a30;border:1px solid #2a3555;border-radius:16px;padding:20px}\n.card h3{margin-bottom:8px}\n.card p{color:#9fb0d0;font-size:15px}\npre{background:#0d1326;border:1px solid #2a3555;border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}\n" -> ok
+append_text! "index.html", "h2{margin:40px 0 12px}\nfooter{text-align:center;color:#5f6f92;padding:32px 0}\na{color:#7c5cff}\n</style>\n</head>\n<body>\n<div class='wrap'>\n<div class='hero'>\n<h1>Velo</h1>\n" -> ok
+append_text! "index.html", "<p>A programming language of your own — fast like C, easy like Python.</p>\n<div class='cmd'>curl -fsSL https://raw.githubusercontent.com/yousuf323218/velo/main/install.sh | bash</div>\n</div>\n<h2>Two modes</h2>\n<div class='grid'>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>Instant mode</h3><p>velo file.velo runs right away, like Python. No compile step, no wait. Type velo alone and you get a REPL.</p></div>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>Fast mode</h3><p>velo build file.velo makes a native binary, like C. Full speed, standalone, x86-64 and ARM64.</p></div>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>One package manager</h3><p>vil installs Velo, npm, pip and Composer packages with one command. No Python, Node or PHP to install separately.</p></div>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>Floats, dicts, JSON</h3><p>Real numbers, dicts, JSON parse and show, text and list tools — built into the language.</p></div>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>Native web</h3><p>serve! is a built-in HTTP server. This very page is served by Velo itself.</p></div>\n" -> ok
+append_text! "index.html", "<div class='card'><h3>Universal Bridge</h3><p>js!, py! and php! run JavaScript, Python and PHP from Velo, using runtimes bundled inside Velo.</p></div>\n</div>\n<h2>Write Velo</h2>\n<pre>" -> ok
+append_text! "index.html", "velo\n20 -> age\nwhen age >= 18 >>>\n  show \"adult\"\notherwise >>>\n  show \"child\"\n<<<\nspin i 1 to 5 >>>\n  show i\n<<<\nstop</pre>\n" -> ok
+append_text! "index.html", "<h2>Install</h2>\n<p>Only Velo. Nothing else. Linux, Termux and macOS, x86-64 and ARM64.</p>\n<div class='cmd'>curl -fsSL https://raw.githubusercontent.com/yousuf323218/velo/main/install.sh | bash</div>\n" -> ok
+append_text! "index.html", "<footer>Built with Velo — served by Velo itself.<br><a href='https://github.com/yousuf323218/velo'>github.com/yousuf323218/velo</a></footer>\n</div>\n</body>\n</html>\n" -> ok
+show "Site written. Serving on http://localhost:8080"
+serve! 8080, "index.html"
+stop
