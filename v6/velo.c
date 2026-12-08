@@ -1278,8 +1278,9 @@ static int cmd_update(void) {
     }
     // Rebuild velo + vil from the new source (via a temp name, then rename,
     // so a running velo binary is never overwritten in place).
+    // velo links the interpreter + bridge too (-lm for the math builtins).
     const char *cc = find_cc();
-    snprintf(cmd, sizeof(cmd), "cd \"%s\" && \"%s\" -O2 -o v6/velo.new v6/velo.c && mv v6/velo.new v6/velo && \"%s\" -O2 -o v6/vil.new v6/vil.c && mv v6/vil.new v6/vil && cp v6/vil v6/vpm", src, cc, cc);
+    snprintf(cmd, sizeof(cmd), "cd \"%s\" && \"%s\" -O2 -o v6/velo.new v6/velo.c v6/interp.c v6/bridge.c -lm && mv v6/velo.new v6/velo && \"%s\" -O2 -o v6/vil.new v6/vil.c && mv v6/vil.new v6/vil && cp v6/vil v6/vpm", src, cc, cc);
     if (system(cmd) != 0) { fprintf(stderr, "Velo update failed: rebuild failed (need a C compiler: gcc, cc or clang)\n"); return 1; }
     // Install where `velo` lives (Termux: $PREFIX/bin, elsewhere ~/.local/bin).
     char bindir[1024] = "";
@@ -1307,25 +1308,42 @@ static int cmd_update(void) {
     return 0;
 }
 
+int velo_interp_file(const char *path, char **args, int nargs);
+void velo_interp_repl(void);
+
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        printf("Use: velo <file.velo> [-o <output>] [--show-asm] [--target x86_64|arm64]\n");
-        printf("       velo update            update Velo to the latest version\n");
-        printf("       velo --version         show the installed Velo version\n");
-        printf("Example: ./velo hello.velo\n");
-        return 1;
-    }
+    // No arguments: REPL - type Velo, see the answer right away.
+    if (argc < 2) { velo_interp_repl(); return 0; }
     if (strcmp(argv[1], "update") == 0) return cmd_update();
     if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "version") == 0) {
         cmd_version();
         return 0;
     }
-    const char *src_path = argv[1];
+    if (strcmp(argv[1], "run") == 0) {
+        if (argc < 3) { fprintf(stderr, "Use: velo run <file.velo> [args...]\n"); return 1; }
+        return velo_interp_file(argv[2], &argv[3], argc - 3);
+    }
+    // Default: run now, like Python - no compile step, no wait.
+    // `velo build` compiles to a fast native binary instead.
+    if (strcmp(argv[1], "build") != 0) {
+        return velo_interp_file(argv[1], &argv[2], argc - 2);
+    }
+    if (argc < 3) {
+        printf("Use: velo build <file.velo> [-o <output>] [--show-asm] [--target x86_64|arm64]\n");
+        printf("       velo <file.velo> [args...]   run now (interpreter, instant)\n");
+        printf("       velo run <file.velo> [args...]  same as above\n");
+        printf("       velo                    REPL - type Velo, see the answer\n");
+        printf("       velo update             update Velo to the latest version\n");
+        printf("       velo --version          show the installed Velo version\n");
+        printf("Example: ./velo hello.velo\n");
+        return 1;
+    }
+    const char *src_path = argv[2];
     const char *out_path = NULL;
     int show_asm = 0;
     // Target: --target arm64 (or x86_64) wins, else VELO_TARGET, else host.
     target_arm = host_is_arm();
-    for (int i = 2; i < argc; i++) {
+    for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--show-asm") == 0) show_asm = 1;
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) out_path = argv[++i];
         else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {

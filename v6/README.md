@@ -115,7 +115,7 @@ stop
   `examples/tools_test.velo`, `examples/website.velo` (Express version,
   from v5).
 
-## Regression (v6, 2026-12-07)
+## Regression (v6, 2026-12-07, plus interpreter 2026-12-08)
 
 hello, funcs (8/15/42), fact (120/1), lists (10/40/99/4/179), stdlib_test,
 builtins_test, bridge_test, php_test, strings_test (VELO IS FAST / velo is
@@ -124,10 +124,54 @@ sleep 2.002s), fetch_web (Example Domain via `bring web`), native_web
 (200 + 404 + headers, all live), shop_bill (310, bill.txt has 310),
 notes_app (HelloVelo, length 9), dice_game — all pass.
 
+Interpreter regression (2026-12-08): the same 14 programs run through the
+interpreter give the same answers (hello, funcs, fact, lists, stdlib,
+builtins, strings, fetch, tools, shop_bill 310, notes HelloVelo 9, dice,
+bridge, php). New-feature test: floats 6 / 2.5 / 3, dict read/write/keys,
+split/join/replace/find/trim/slice, sort/push/pop/reverse/has/sum,
+foreach total, JSON parse/show, sqrt 4, floor 3, types, date, args.
+REPL tested: `2 + 3` gives `5`, a multi-line `work` definition runs,
+`double! 21` gives `42`. ARM64 interpreter verified under QEMU.
+
 One fix during v6: the compiler first linked the old v5 `bridge.c`
 (undefined `velo_serve` etc.), because its bridge search only knew v5
 paths. The search now checks v6 first. Lesson: when a version adds new
 bridge functions, the compiler must link that version's bridge.
+
+## Instant mode — the interpreter (added 2026-12-08)
+
+Velo now has two modes. `velo file.velo` (or `velo run file.velo`) runs the
+code right away through the interpreter in `interp.c` — no compile step,
+no gcc wait, like Python. `velo build file.velo` still compiles to a fast
+native binary, like C. `velo` with no file opens a REPL: type Velo, see
+the answer right away. `vil run` now uses the interpreter too, so it is
+instant as well.
+
+The interpreter is plain C, so it works on x86-64 and ARM64 with no extra
+porting — verified under QEMU (hello, fact, lists, shop_bill, floats).
+
+New features that come with the interpreter (the compiled mode does not
+have them yet — they are interpreter-only for now):
+
+- **Floats** — `3.5 + 2.5` is `6`, `10.0 / 4` is `2.5`; `sqrt!`, `sin!`,
+  `cos!`, `log!`, `floor!`, `ceil!`, `abs!`, `pow!`
+- **Dicts** — `{"name": "Yousuf", "age": 20} -> person`, `person["name"]`,
+  `keys!`, `values!`, `has_key!`
+- **Text** — `split!`, `join!`, `replace!`, `find!`, `trim!`, `slice!`;
+  text + text joins text
+- **Lists** — lists hold any values now; `push!`, `pop!`, `sort!`,
+  `reverse!`, `has!`, `sum!`, `slice!`; `spin x in list` loops over a list
+- **JSON** — `json_parse!` (text to values) and `json_show!` (values to text)
+- **System** — `args!` (command-line values after the file), `env!`,
+  `date!` ("2026-12-08 01:30:50"), `type!`, `str!`, `num!`, `float!`
+
+Two interpreter rules worth knowing:
+
+- A call still eats the whole expression after it, like the compiler:
+  `num! "123" + 1` means `num!("123" + 1)`. Put the result in a value
+  first, then do arithmetic.
+- Call arguments must be on the same line as the call, like the compiler:
+  `show now!` never eats the next line's value.
 
 ## ARM64 (AArch64) — added 2026-12-08
 
@@ -205,5 +249,7 @@ script.
 - The bridge passes text only (use JSON for lists/objects).
 - `fetch!` needs `curl` on the machine; `serve!` serves one folder only,
   no routing, no POST, no TLS yet.
+- Floats, dicts, JSON, and the new text/list builtins are interpreter-only
+  for now — compiled programs still use integers and number lists only.
 - The compiler still uses libc. Next: raw syscalls, then self-hosting
   (the compiler rewritten in Velo).

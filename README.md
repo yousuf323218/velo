@@ -101,7 +101,7 @@ Manual install, if you prefer:
 ```bash
 git clone https://github.com/yousuf323218/velo.git
 cd velo/v6
-gcc -O2 -o velo velo.c
+gcc -O2 -o velo velo.c interp.c bridge.c -lm
 gcc -O2 -o vil vil.c
 ./vil setup --fix
 ```
@@ -116,18 +116,40 @@ the bundle uses) with a sha256 check. Tested on a bare machine with no
 node, python, php or npm anywhere: after one `--fix`, all six tools are
 ready.
 
-## Use it
+## Use it — two modes: instant and fast
+
+**Instant mode (interpreter, like Python):** code runs right away, no
+compile step, no wait. This is the default.
 
 ```bash
-./velo examples/hello.velo
+velo examples/hello.velo
+velo run examples/hello.velo
+```
+
+**Fast mode (native compiler, like C):** builds a standalone ELF binary
+that runs at full native speed. Use it when the program must be fast or
+shipped on its own.
+
+```bash
+velo build examples/hello.velo
 ./examples/hello
 ```
 
-Output is a native binary. Check it yourself:
+Check the binary yourself:
 
 ```bash
 file examples/hello
 # examples/hello: ELF 64-bit LSB pie executable, x86-64 ...
+```
+
+**REPL:** run `velo` with no file and you get a prompt. Type Velo, see
+the answer right away, like Python's prompt.
+
+```text
+velo> 2 + 3
+5
+velo> show "hi"
+hi
 ```
 
 ## `vil` — the Velo package manager
@@ -187,13 +209,24 @@ as text.
 
 ## What Velo can do now (v6)
 
-- **Native compiler** — `.velo` to x86-64 or AArch64 assembly to ELF, no interpreter
+- **Two modes** — instant interpreter (`velo file.velo`, default, like
+  Python) and native compiler (`velo build`, like C), plus a REPL
+- **Numbers** — integers and floats (`3.5 + 2.5`), `sqrt!`, `sin!`, `cos!`,
+  `log!`, `floor!`, `ceil!`, `abs!`, `pow!`
+- **Text** — `split!`, `join!`, `replace!`, `find!`, `trim!`, `slice!`,
+  `upper!`, `lower!`, `text_len!`, text + text joins text
+- **Lists and dicts** — lists of any values, `push!`, `pop!`, `sort!`,
+  `reverse!`, `has!`, `sum!`, `slice!`; dicts `{"name": "Yousuf"}`,
+  `keys!`, `values!`, `has_key!`; `spin x in list` loops over a list
+- **JSON** — `json_parse!` turns JSON text into values, `json_show!`
+  turns values into JSON text
 - **Functions, input, lists** — `work` / `give`, `take`, lists up to 64 items
 - **Modules** — `bring math`, a standard library written in Velo
   (math, shop, grades, dice, web)
 - **Files, time, random** — `save_text!` / `load_text!` / `append_text!`,
-  `save_num!` / `load_num!`, `text_len!`, `roll!`, `now!`
-- **Strings and tools** — `upper!`, `lower!`, `sleep!`, `exists!`
+  `save_num!` / `load_num!`, `text_len!`, `roll!`, `now!`, `date!`
+- **System** — `args!` (command-line values), `env!` (environment),
+  `type!`, `str!`, `num!`, `float!`, `sleep!`, `exists!`
 - **Native web** — `serve!` (HTTP server), `fetch!` (HTTP client)
 - **Universal Bridge** — `js!`, `py!`, `php!`, `cmd!`
 - **`vil`** — one package manager for Velo, npm, pip and Composer, with
@@ -247,6 +280,8 @@ overflow), and the bridge still passes text only.
 - A call eats the whole expression after it: `roll! 6 + 1` means
   `roll(6 + 1)`. Put a call result in a variable first, then do arithmetic.
 - `show` inside a function does not correctly show a string parameter.
+- Floats, dicts, JSON, and the new text/list builtins are interpreter-only
+  for now — compiled programs still use integers and number lists only.
 - The bridge passes text only, and is slower than native code.
 - The compiler still uses libc. Raw syscalls and a self-hosted compiler
   (Velo written in Velo) are the next steps.

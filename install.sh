@@ -155,7 +155,7 @@ fi
 # ---------- 5. Build ----------
 say "Building velo + vil with $CC ..."
 cd "$SRC/v6" || die "v6 folder missing in the repo"
-"$CC" -O2 -o velo velo.c || die "failed to build velo"
+"$CC" -O2 -o velo velo.c interp.c bridge.c -lm || die "failed to build velo"
 "$CC" -O2 -o vil vil.c || die "failed to build vil"
 cp vil vpm 2>/dev/null || true
 

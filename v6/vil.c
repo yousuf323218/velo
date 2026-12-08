@@ -1242,19 +1242,16 @@ int main(int argc, char **argv) {
             return 1;
         }
         char velo[1024];
-        if (!find_velo(velo, sizeof(velo))) { printf("Velo compiler not found. Build it first: cd v5 && gcc -O2 -o velo velo.c\n"); return 1; }
+        if (!find_velo(velo, sizeof(velo))) { printf("Velo compiler not found. Build it first: cd v6 && gcc -O2 -o velo velo.c interp.c bridge.c -lm\n"); return 1; }
         char c[2048];
-        snprintf(c, sizeof(c), "\"%s\" \"%s\"", velo, argv[2]);
-        int rc = system(c);
-        if (rc != 0) return 1;
         if (strcmp(cmd, "run") == 0) {
-            // output binary = file without .velo, run it from here
-            char bin[1024]; snprintf(bin, sizeof(bin), "%s", argv[2]);
-            char *dot = strrchr(bin, '.'); if (dot) *dot = '\0';
-            if (!strchr(bin, '/')) snprintf(c, sizeof(c), "\"./%s\"", bin);
-            else snprintf(c, sizeof(c), "\"%s\"", bin);
+            // Instant mode: interpret and run now, no compile step.
+            snprintf(c, sizeof(c), "\"%s\" run \"%s\"", velo, argv[2]);
             return system(c);
         }
+        snprintf(c, sizeof(c), "\"%s\" build \"%s\"", velo, argv[2]);
+        int rc = system(c);
+        if (rc != 0) return 1;
         return 0;
     }
     printf("Unknown command: %s\n\n", cmd);

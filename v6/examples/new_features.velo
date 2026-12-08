@@ -1,0 +1,32 @@
+velo
+~~ new in the interpreter: floats, dicts, text/list tools, JSON, system
+~~ run it with: velo new_features.velo
+show 3.5 + 2.5
+show 10.0 / 4
+show sqrt! 16
+{"name": "Yousuf", "age": 20} -> person
+show person["name"]
+22 -> person["age"]
+show person["age"]
+show keys! person
+show split! "a,b,c", ","
+show join! "-", ["x", "y", "z"]
+show replace! "hello world", "world", "Velo"
+show trim! "  velo  "
+[3, 1, 2] -> ns
+show sort! ns
+push! ns, 9 -> ns
+show pop! ns
+show sum! ns
+0 -> total
+spin n in ns >>>
+  total + n -> total
+<<<
+show total
+"{\"a\": 42, \"b\": [1, 2]}" -> j
+json_parse! j -> data
+show data["a"]
+show json_show! data
+show date!
+show type! 3.5
+stop
