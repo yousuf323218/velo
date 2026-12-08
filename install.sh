@@ -186,16 +186,19 @@ done
 export PATH="$BIN:$PATH"
 
 # ---------- 8. Verify ----------
+# NOTE: bare `velo` now opens the REPL, so check --version instead of
+# the old "Use: velo" usage text (the old check failed on every install
+# after the interpreter landed, even though velo was installed fine).
 say ""
-if velo 2>&1 | grep -q "Use: velo"; then
+if velo --version 2>&1 | grep -q "^Velo "; then
     say "Velo is ready."
 else
     die "'velo' is installed in $BIN but did not run. Try: export PATH=\"$BIN:\$PATH\""
 fi
 say ""
 say "Try it:"
-say "  velo $SRC/v6/examples/hello.velo"
-say "  $SRC/v6/examples/hello"
+say "  velo $SRC/v6/examples/hello.velo          # run now (instant)"
+say "  velo build $SRC/v6/examples/hello.velo    # fast native binary"
 say ""
 say "Package manager:"
 say "  vil pip install fastapi     vil npm install express"
